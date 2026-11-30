@@ -68,16 +68,28 @@ class Recorder:
             self._stream = self._open_stream()
             self._stream.start()
 
-    def snapshot(self) -> np.ndarray | None:
-        """Float32 copy of everything recorded so far, without stopping.
-        Used by the live preview. list() copies atomically under the GIL,
-        so this is safe against the audio callback appending concurrently."""
+    def tail(self, seconds: float) -> tuple[float, np.ndarray] | None:
+        """(seconds recorded so far, float32 copy of the last *seconds*),
+        without stopping. Used by the live preview and end-of-speech
+        detector, which poll several times a second: only the tail is
+        copied, so the cost stays flat during a long wait. list() copies
+        atomically under the GIL, so this is safe against the audio
+        callback appending concurrently."""
         if not self._active:
             return None
         chunks = list(self._buffer)
         if not chunks:
             return None
-        return np.concatenate(chunks, axis=0).reshape(-1).astype(np.float32) / 32768.0
+        total = sum(len(c) for c in chunks)
+        want = int(seconds * self._sample_rate)
+        picked, n = [], 0
+        for chunk in reversed(chunks):
+            picked.append(chunk)
+            n += len(chunk)
+            if n >= want:
+                break
+        audio = np.concatenate(picked[::-1], axis=0).reshape(-1)[-want:]
+        return total / self._sample_rate, audio.astype(np.float32) / 32768.0
 
     def stop(self) -> tuple[np.ndarray, int] | None:
         """Stop recording. Returns (float32 audio in [-1, 1], sample_rate) or

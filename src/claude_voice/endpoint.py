@@ -37,7 +37,7 @@ class EndpointDetector:
 
     def __init__(
         self,
-        snapshot: Callable[[], np.ndarray | None],
+        tail: Callable[[float], tuple[float, np.ndarray] | None],
         on_end: Callable[[str], None],
         silence_s: float = 1.2,
         no_speech_timeout_s: float = 5.0,
@@ -45,7 +45,7 @@ class EndpointDetector:
         interval: float = 0.2,
         speech: SpeechFn = silero_speech,
     ):
-        self._snapshot = snapshot
+        self._tail = tail
         self._on_end = on_end
         self._silence_s = silence_s
         self._no_speech_timeout_s = no_speech_timeout_s
@@ -76,22 +76,20 @@ class EndpointDetector:
             self._on_end(reason)
 
     def _watch(self, stop: threading.Event) -> str | None:
-        window_samples = int((self._silence_s + 1.0) * SAMPLE_RATE)
         first_speech_start: float | None = None
         last_speech_end: float | None = None
         started = time.monotonic()
         while not stop.wait(self._interval):
-            audio = self._snapshot()
-            if audio is None:
+            snap = self._tail(self._silence_s + 1.0)
+            if snap is None:
                 # No audio at all (e.g. the mic stopped delivering): fall back
                 # to wall-clock time so the no-speech timeout still fires.
                 if time.monotonic() - started >= self._no_speech_timeout_s:
                     return "no_speech"
                 continue
-            now = len(audio) / SAMPLE_RATE
+            now, window = snap
             if first_speech_start is not None and now - first_speech_start >= self._max_s:
                 return "max"
-            window = audio[-window_samples:]
             offset = now - len(window) / SAMPLE_RATE
             regions = self._speech(window)
             if regions:

@@ -12,9 +12,9 @@ class Clock:
         self.step = step
         self.speech_at = speech_at
 
-    def snapshot(self):
+    def tail(self, seconds):
         self.t += self.step
-        return np.zeros(int(self.t * SAMPLE_RATE), dtype=np.float32)
+        return self.t, np.zeros(int(min(self.t, seconds) * SAMPLE_RATE), dtype=np.float32)
 
     def speech(self, window):
         # Map the window back to absolute time and report speech regions.
@@ -35,7 +35,7 @@ class Clock:
 def _run(clock, **kw):
     ended = []
     done = threading.Event()
-    det = EndpointDetector(clock.snapshot, lambda r: (ended.append((r, round(clock.t, 1))), done.set()),
+    det = EndpointDetector(clock.tail, lambda r: (ended.append((r, round(clock.t, 1))), done.set()),
                            interval=0.001, speech=clock.speech, **kw)
     det.start()
     assert done.wait(5.0)
@@ -81,7 +81,7 @@ def test_max_duration_counts_from_first_speech():
 
 def test_stop_prevents_callback():
     ended = []
-    det = EndpointDetector(lambda: None, ended.append, interval=0.01, speech=lambda a: [])
+    det = EndpointDetector(lambda s: None, ended.append, interval=0.01, speech=lambda a: [])
     det.start()
     det.stop()
     time.sleep(0.05)
@@ -91,7 +91,7 @@ def test_stop_prevents_callback():
 def test_missing_audio_still_times_out():
     ended = []
     done = threading.Event()
-    det = EndpointDetector(lambda: None, lambda r: (ended.append(r), done.set()),
+    det = EndpointDetector(lambda s: None, lambda r: (ended.append(r), done.set()),
                            no_speech_timeout_s=0.1, interval=0.01, speech=lambda a: [])
     det.start()
     assert done.wait(2.0)

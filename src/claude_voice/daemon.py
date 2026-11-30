@@ -615,7 +615,7 @@ class VoiceDaemon(rumps.App):
                 silence_s=tap.end_silence_ms / 1000,
             ):
                 return EndpointDetector(
-                    recorder.snapshot,
+                    recorder.tail,
                     on_end,
                     silence_s=silence_s,
                     no_speech_timeout_s=no_speech_timeout_s,
@@ -627,7 +627,7 @@ class VoiceDaemon(rumps.App):
             from .overlay import PreviewOverlay
             overlay = PreviewOverlay()
             preview = LivePreview(
-                snapshot=recorder.snapshot,
+                tail=recorder.tail,
                 transcribe=stt.transcribe_preview,
                 show=overlay.show,
                 hide=overlay.hide,

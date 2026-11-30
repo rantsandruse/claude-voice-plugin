@@ -5,13 +5,16 @@ from claude_voice.preview import LivePreview, SAMPLE_RATE
 
 
 class Feed:
-    """Stands in for Recorder.snapshot(): audio that grows as 'time' passes."""
+    """Stands in for Recorder.tail(): audio that grows as 'time' passes."""
     def __init__(self):
         self.samples = 0
     def grow(self, seconds):
         self.samples += int(seconds * SAMPLE_RATE)
-    def __call__(self):
-        return np.zeros(self.samples, dtype=np.float32) if self.samples else None
+    def __call__(self, seconds):
+        if not self.samples:
+            return None
+        n = min(self.samples, int(seconds * SAMPLE_RATE))
+        return self.samples / SAMPLE_RATE, np.zeros(n, dtype=np.float32)
 
 
 def _wait_for(cond, timeout=2.0):

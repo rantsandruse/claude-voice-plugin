@@ -111,16 +111,17 @@ def test_start_retries_after_portaudio_error(mocker, tmp_path):
     assert "stream" in holder
 
 
-def test_snapshot_returns_audio_so_far_without_stopping(fake_stream):
+def test_tail_returns_recent_audio_and_total_without_stopping(fake_stream):
     rec = Recorder()
-    assert rec.snapshot() is None  # not recording
+    assert rec.tail(1.0) is None  # not recording
     rec.start()
-    assert rec.snapshot() is None  # recording, nothing captured yet
+    assert rec.tail(1.0) is None  # recording, nothing captured yet
     fake_stream["stream"].feed(0.5)
-    snap = rec.snapshot()
-    assert snap.dtype == np.float32 and len(snap) == 8000
-    fake_stream["stream"].feed(0.5)
-    assert len(rec.snapshot()) == 16000  # still recording, buffer kept growing
-    audio, _ = rec.stop()
-    assert len(audio) == 16000
-    assert rec.snapshot() is None
+    total, audio = rec.tail(1.0)
+    assert total == 0.5 and audio.dtype == np.float32 and len(audio) == 8000
+    fake_stream["stream"].feed(2.0)
+    total, audio = rec.tail(1.0)
+    assert total == 2.5 and len(audio) == 16000  # only the last second
+    full, _ = rec.stop()
+    assert len(full) == 40000  # the recording itself is untouched
+    assert rec.tail(1.0) is None

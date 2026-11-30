@@ -16,7 +16,7 @@ class LivePreview:
 
     def __init__(
         self,
-        snapshot: Callable[[], np.ndarray | None],
+        tail: Callable[[float], tuple[float, np.ndarray] | None],
         transcribe: Callable[[np.ndarray, Callable[[], bool]], str],
         show: Callable[[str], None],
         hide: Callable[[], None],
@@ -26,13 +26,13 @@ class LivePreview:
         # than paying for multi-window runs on every tick.
         max_audio_s: float = 28.0,
     ):
-        self._snapshot = snapshot
+        self._tail = tail
         self._transcribe = transcribe
         self._show = show
         self._hide = hide
         self._interval = interval
-        self._min_samples = int(min_audio_s * SAMPLE_RATE)
-        self._max_samples = int(max_audio_s * SAMPLE_RATE)
+        self._min_audio_s = min_audio_s
+        self._max_audio_s = max_audio_s
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -53,15 +53,16 @@ class LivePreview:
             self._hide()
 
     def _run(self, stop: threading.Event) -> None:
-        last_len = 0
+        last_total = 0.0
         while not stop.wait(self._interval):
-            audio = self._snapshot()
-            if audio is None or len(audio) < self._min_samples or len(audio) == last_len:
+            snap = self._tail(self._max_audio_s)
+            if snap is None:
                 continue
-            last_len = len(audio)
-            truncated = len(audio) > self._max_samples
-            if truncated:
-                audio = audio[-self._max_samples:]
+            total, audio = snap
+            if total < self._min_audio_s or total == last_total:
+                continue
+            last_total = total
+            truncated = total > self._max_audio_s
             try:
                 text = self._transcribe(audio, stop.is_set)
             except Exception as e:
