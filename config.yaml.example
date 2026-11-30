@@ -5,15 +5,14 @@ hotkey:
 tap_to_talk:                  # tap the PTT key instead of holding it: records until you stop talking
   enabled: true
   max_tap_ms: 300             # releases faster than this count as a tap; longer holds are push-to-talk
-  end_silence_ms: 2000        # stop after this much silence; raise it if it cuts you off mid-thought
+  end_silence_ms: 3500        # stop after this much silence; raise it if it cuts you off mid-thought
   no_speech_timeout_s: 5      # cancel if you don't start speaking within this long
   max_duration_s: 60          # hard stop this long after you start talking, e.g. in a noisy room
 
-conversation:                 # double-tap the PTT key: after each spoken reply the mic reopens by itself
-  enabled: true
-  double_tap_ms: 500          # a second tap within this long starts a conversation (slower = stop early)
-  end_silence_ms: 3500        # in a conversation, send after this much silence (tap-to-talk uses its own, shorter)
-  no_speech_timeout_s: 300    # a reopened mic waits this long (5 min) for you to talk; staying quiet ends the conversation
+conversation:                 # a tap starts a conversation: after each spoken reply the mic reopens by itself
+  enabled: true               # false: a tap sends one message and the mic stays closed
+  end_silence_ms: 3500        # send after this much silence
+  no_speech_timeout_s: 600    # a reopened mic waits this long (10 min) for you to talk; staying quiet ends the conversation
   reopen_delay_ms: 500        # pause after speech ends before listening, so the mic doesn't hear the voice
 
 stt:

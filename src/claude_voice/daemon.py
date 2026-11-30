@@ -161,7 +161,7 @@ class DaemonCore:
         self._last_full_text: str | None = None
         # The last reply as it was spoken, for the "repeat" command.
         self._last_text: str | None = None
-        # Conversation mode (double-tap): after Claude's final spoken reply,
+        # Conversation mode (started by a tap): after Claude's final spoken reply,
         # the mic reopens by itself until a reopened mic hears nothing.
         self._conversation = False
         # Set when a conversation message is pasted; the final reply to it
@@ -189,38 +189,22 @@ class DaemonCore:
 
     def handle_hotkey(self, event: HotkeyEvent) -> None:
         if event == HotkeyEvent.PTT_DOWN:
-            conv = self._config.conversation
             with self._lock:
                 # A manual press takes over from any pending reopen.
                 self._reopen_pending = False
-                double_tap = (
-                    self._handsfree
-                    and conv.enabled
-                    and not self._conversation
-                    and time.monotonic() - self._recording_started_at
-                    < conv.double_tap_ms / 1000
-                )
-                if double_tap:
-                    # Quick second tap: keep this recording going and start
-                    # a conversation, rather than stopping early.
-                    self._conversation = True
+                stop_handsfree = self._handsfree
+                if stop_handsfree:
+                    self._handsfree = False
                     self._swallow_release = True
-                    stop_handsfree = False
-                else:
-                    stop_handsfree = self._handsfree
-                    if stop_handsfree:
-                        self._handsfree = False
-                        self._swallow_release = True
-            if double_tap:
-                print("[daemon] conversation started", file=sys.stderr)
-                self._play_tick("conversation")
-                # Swap in the conversation's longer end-of-message silence.
-                self._stop_endpoint()
-                self._start_handsfree(silence_s=conv.end_silence_ms / 1000)
-                return
+                endpoint = self._endpoint
             if stop_handsfree:
-                # Second tap: stop listening now instead of waiting for silence.
                 self._stop_endpoint()
+                if self._conversation and endpoint is not None and not endpoint.heard_speech:
+                    # Tapped before saying anything: that's "stop", not "send".
+                    self._end_conversation("tapped to stop")
+                    self._discard_recording()
+                    return
+                # Second tap: send now instead of waiting for silence.
                 self._finish_recording()
                 return
             if self._playback.is_playing():
@@ -233,7 +217,16 @@ class DaemonCore:
                     return
             if event == HotkeyEvent.TAP_UP and self._make_endpoint is not None:
                 if self._recording:
-                    self._start_handsfree()
+                    conv = self._config.conversation
+                    if conv.enabled:
+                        with self._lock:
+                            started = not self._conversation
+                            self._conversation = True
+                        if started:
+                            print("[daemon] conversation started", file=sys.stderr)
+                        self._start_handsfree(silence_s=conv.end_silence_ms / 1000)
+                    else:
+                        self._start_handsfree()
                 return
             self._finish_recording()
 
@@ -317,6 +310,16 @@ class DaemonCore:
         if self._endpoint is not None:
             self._endpoint.stop()
             self._endpoint = None
+
+    def _discard_recording(self) -> None:
+        self._recording = False
+        if self._preview is not None:
+            self._preview.stop()
+        try:
+            self._recorder.stop()
+        except Exception as e:
+            print(f"[daemon] recorder stop failed: {e}", file=sys.stderr)
+        self._on_state_change("idle")
 
     def _finish_recording(self) -> None:
         """Stop recording, then transcribe and paste. Shared by key release,
@@ -430,9 +433,8 @@ class DaemonCore:
             "stop": "Pop",
             "busy": "Funk",
             "verbatim": "Glass",
-            # Conversation mode: started by double-tap, mic reopened after
-            # a reply, and ended by staying quiet.
-            "conversation": "Hero",
+            # Conversation mode: mic reopened after a reply, and ended by
+            # staying quiet or tapping before speaking.
             "listen": "Bottle",
             "conversation_end": "Blow",
         }.get(kind, "Tink")

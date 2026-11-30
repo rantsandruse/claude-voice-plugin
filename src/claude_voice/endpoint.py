@@ -54,6 +54,9 @@ class EndpointDetector:
         self._speech = speech
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # Set once any speech is detected; read by the daemon to tell "tap
+        # to send" from "tap before saying anything".
+        self.heard_speech = False
 
     def start(self) -> None:
         self._stop = threading.Event()
@@ -94,6 +97,7 @@ class EndpointDetector:
             if regions:
                 if first_speech_start is None:
                     first_speech_start = offset + regions[0][0]
+                    self.heard_speech = True
                 last_speech_end = offset + regions[-1][1]
             if last_speech_end is None:
                 if now >= self._no_speech_timeout_s:

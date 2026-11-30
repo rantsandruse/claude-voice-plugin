@@ -3,8 +3,7 @@
 A macOS voice plugin for Claude Code — talk to Claude, hear it back.
 
 - **Push-to-talk STT** — hold a hotkey, speak, release. The transcript pastes into your focused terminal.
-- **Tap-to-talk** — or tap the hotkey once and just speak; recording stops on its own when you go quiet.
-- **Conversation mode** — double-tap to talk back and forth: after each spoken reply the mic reopens by itself and waits up to 5 minutes (configurable) for you to answer.
+- **Tap-to-talk conversations** — tap the hotkey once and just talk back and forth: each message is sent when you pause, and after each spoken reply the mic reopens by itself, waiting up to 10 minutes (configurable) for you to answer.
 - **Spoken responses** — Claude's answer is read aloud when the turn ends, as a summary or word for word. Say `verbatim` or `summary` to switch; the choice sticks.
 - **Voice commands** — say `repeat` to hear the last reply again (no Claude tokens), `more` for the full text, or `verbatim` / `summary` to switch how replies are read.
 - **Ambient audio feedback** — ticks and interim narration through Claude Code's `UserPromptSubmit` / `PreToolUse` / `Stop` hooks so you can follow along without looking at the screen.
@@ -29,8 +28,7 @@ claude-voice start
 The installer creates `~/.config/claude-voice/` and registers three hooks in `~/.claude/settings.json` (`Stop`, `PreToolUse`, `UserPromptSubmit`). Then, in any focused text field:
 
 1. Hold **Right Option**, speak, release. The transcript pastes and auto-submits.
-   Or tap it once, speak, and pause: it stops after ~2 s of silence (tap again to stop sooner).
-   Or double-tap it to start a conversation (see [Conversation mode](#conversation-mode)).
+   Or tap it once and talk: it's sent after ~3.5 s of silence (or tap again to send sooner), and the mic reopens after Claude's reply so you can keep going (see [Conversations](#conversations)).
 2. Wait for Claude's answer — you'll hear a Ping when it starts thinking, a Purr for each tool it runs, and a spoken summary when it's done.
 
 **One-time permissions.** macOS will prompt for **Microphone** access on your first PTT press. Grant **Accessibility** to Terminal (or iTerm) *and* your Python interpreter before the first PTT — full details in [Grant macOS Permissions](#grant-macos-permissions-required) below.
@@ -62,10 +60,11 @@ Config lives at `~/.config/claude-voice/config.yaml` — see [`config.yaml.examp
 Keys you'll actually touch:
 
 - `hotkey.ptt` — default `alt_r` (Right Option). Also: `alt_l`, `cmd_r`, `f1..f12`.
-- `tap_to_talk` — on by default. A press shorter than `max_tap_ms` (300) starts hands-free recording that ends after `end_silence_ms` (2000) of silence. Raise `end_silence_ms` if it cuts you off mid-thought; set `enabled: false` for push-to-talk only.
+- `tap_to_talk` — on by default. A press shorter than `max_tap_ms` (300) starts hands-free recording. Set `enabled: false` for push-to-talk only.
 - `stt.provider` — `whisper_cpp` (default, offline, GPU), `whisper_local` (offline, CPU; also the automatic fallback), `parakeet` (offline, `pip install -e '.[parakeet]'`), or `deepgram` (cloud). Compare them on your own voice with `scripts/bench_stt.py`.
-- `conversation.end_silence_ms` — how long you can pause mid-message in a conversation before it's sent. Default `3500`; raise it if it sends before you've finished.
-- `conversation.no_speech_timeout_s` — how long the reopened mic waits for you to start talking before the conversation ends. Default `300` (5 minutes); lower it if background noise gets sent, raise it for longer pauses.
+- `conversation.end_silence_ms` — how long you can pause mid-message before it's sent. Default `3500`; raise it if it sends before you've finished.
+- `conversation.enabled` — `false` makes a tap send a single message with no reopening mic.
+- `conversation.no_speech_timeout_s` — how long the reopened mic waits for you to start talking before the conversation ends. Default `600` (10 minutes); lower it if background noise gets sent, raise it for longer pauses.
 - `tts.provider` — `say` (default, offline, macOS built-in) or `elevenlabs` (cloud).
 - `tts.mode` — `summary` (default, Haiku condenses), `verbatim` (every word, no Haiku, fastest) or `prose` (as written, but long replies still summarized). Saying `verbatim` or `summary` overrides this until you say the other.
 
@@ -82,18 +81,20 @@ Push-to-talk basics are in the [Quick Start](#quick-start). What follows are the
 
 **Interrupt playing TTS:** press the PTT hotkey while Claude is speaking. Playback stops and recording starts immediately. (For a force-kill from the terminal when PTT itself isn't reaching the daemon, see `claude-voice interrupt` in the [CLI](#cli) section.)
 
-### Conversation mode
+### Conversations
 
-Double-tap the hotkey (two taps within half a second) and start talking. You'll hear Hero. Each message is sent after 3.5 seconds of quiet (a little longer than a single tap's 2, so you can pause to think), and after Claude's reply has been read aloud, the mic opens again by itself (Bottle) so you can answer without touching anything. Stay quiet for 5 minutes and the conversation ends (Blow); tap once to pick up again.
+Tap the hotkey once and start talking. Each message is sent after 3.5 seconds of quiet (tap again to send sooner), and after Claude's reply has been read aloud, the mic opens again by itself (Bottle) so you can answer without touching anything.
+
+**To stop:** tap while the mic is waiting, before you've said anything, or just stay quiet for 10 minutes. Either way you'll hear Blow. Tap again any time to start a new conversation.
 
 - The mic only reopens after Claude's **final** reply, not after text it speaks while working.
 - While the mic is open it sends whatever it hears, including a TV or someone else talking. Shorten the wait with `conversation.no_speech_timeout_s` if that's a problem.
 - It only reopens for messages you spoke in the conversation. Replies to prompts you typed, or sent from your phone with Remote Control, don't open the Mac's mic.
 - It only reopens if the app you were talking to is still in front, so your words can't paste into another window.
 - Pressing the hotkey while Claude is talking interrupts, as usual. The conversation carries on after your message.
-- Holding the key (push-to-talk) and a single tap (tap-to-talk) work as before.
+- Holding the key (push-to-talk) sends one message as usual; if a conversation is going, it carries on.
 
-Settings live under `conversation:` in `config.yaml` (window for the double-tap, how long to wait for you, `enabled: false` to turn it off).
+Settings live under `conversation:` in `config.yaml` (how long a pause ends a message, how long to wait for you, `enabled: false` for one message per tap).
 
 ### Voice commands
 
@@ -129,9 +130,8 @@ In summary mode, Haiku rewrites each long response for listening. Options, fixes
 | **Ping** | Claude Code received your prompt (`UserPromptSubmit` hook) |
 | **Purr** | Claude is invoking a tool (`PreToolUse` hook) — heartbeat during work |
 | **Glass** | Voice command acknowledged (`"verbatim"`, `"summary"`, `"more"`, `"repeat"`) |
-| **Hero** | Conversation started (double-tap) |
 | **Bottle** | Conversation: mic reopened after Claude's reply |
-| **Blow** | Conversation ended (you stayed quiet or switched apps) |
+| **Blow** | Conversation ended (you tapped before speaking, stayed quiet, or switched apps) |
 
 </details>
 

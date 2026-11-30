@@ -407,6 +407,7 @@ class FakeEndpoint:
         self.on_end = on_end
         self.no_speech_timeout_s = None
         self.silence_s = None
+        self.heard_speech = True  # as if the user spoke
         self.started = self.stopped = False
     def start(self): self.started = True
     def stop(self): self.stopped = True
@@ -584,10 +585,7 @@ def _mk_conversation_core(mocker, front="com.apple.Terminal"):
     return core, recorder, injector, endpoints, clock, apps
 
 
-def _double_tap(core, clock):
-    core.handle_hotkey(HotkeyEvent.PTT_DOWN)
-    core.handle_hotkey(HotkeyEvent.TAP_UP)
-    clock.return_value += 0.2
+def _tap(core, clock=None):
     core.handle_hotkey(HotkeyEvent.PTT_DOWN)
     core.handle_hotkey(HotkeyEvent.TAP_UP)
 
@@ -601,31 +599,53 @@ def _send_message(core, endpoints):
     endpoints[-1].on_end("silence")
 
 
-def test_double_tap_starts_conversation_and_keeps_recording(mocker):
+def test_tap_starts_conversation(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
-    _double_tap(core, clock)
+    _tap(core)
     assert core._conversation
-    recorder.stop.assert_not_called()  # the second tap didn't stop it
-    assert recorder.start.call_count == 1
-    # Same recording, now ended by the conversation's longer silence.
-    assert endpoints[0].stopped
+    recorder.stop.assert_not_called()
     assert endpoints[-1].started
     assert endpoints[-1].silence_s == core._config.conversation.end_silence_ms / 1000
 
 
-def test_slow_second_tap_still_stops_early(mocker):
+def test_second_tap_after_speaking_sends_and_conversation_continues(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    core.handle_hotkey(HotkeyEvent.PTT_DOWN)  # heard_speech: send now
+    injector.assert_called_once()
+    assert core._conversation
+
+
+def test_tap_before_speaking_ends_conversation(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    _send_message(core, endpoints)
+    core.handle_speak(_final())
+    core.handle_playback_idle()  # mic reopens
+    endpoints[-1].heard_speech = False
     core.handle_hotkey(HotkeyEvent.PTT_DOWN)
-    core.handle_hotkey(HotkeyEvent.TAP_UP)
-    clock.return_value += 2.0
-    core.handle_hotkey(HotkeyEvent.PTT_DOWN)
+    core.handle_hotkey(HotkeyEvent.TAP_UP)  # its release: must not restart
     assert not core._conversation
-    recorder.stop.assert_called_once()
+    assert injector.call_count == 1  # nothing new sent
+    assert core._stt.transcribe_audio.call_count == 1
+    assert recorder.start.call_count == 2
+
+
+def test_conversation_disabled_tap_sends_one_message(mocker):
+    from dataclasses import replace
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    core._config = replace(core._config, conversation=replace(core._config.conversation, enabled=False))
+    _tap(core)
+    _send_message(core, endpoints)
+    core.handle_speak(_final())
+    core.handle_playback_idle()
+    assert recorder.start.call_count == 1
+    assert not core._conversation
 
 
 def test_mic_reopens_after_final_reply_is_spoken(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
-    _double_tap(core, clock)
+    _tap(core)
     _send_message(core, endpoints)
     injector.assert_called_once()
     core.handle_speak(_final())
@@ -639,7 +659,7 @@ def test_mic_reopens_after_final_reply_is_spoken(mocker):
 
 def test_conversation_keeps_going_across_turns(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
-    _double_tap(core, clock)
+    _tap(core)
     for turn in range(3):
         _send_message(core, endpoints)
         core.handle_speak(_final(f"reply {turn}"))
@@ -650,7 +670,7 @@ def test_conversation_keeps_going_across_turns(mocker):
 
 def test_mid_turn_speech_does_not_reopen(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
-    _double_tap(core, clock)
+    _tap(core)
     _send_message(core, endpoints)
     core.handle_speak({"op": "speak", "text": "Reading the file.", "response_id": "r1"})
     core.handle_playback_idle()
@@ -661,7 +681,7 @@ def test_reply_to_prompt_not_spoken_on_mac_does_not_reopen(mocker):
     """E.g. a prompt typed, or sent from the phone, while the conversation
     is waiting with the mic closed."""
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
-    _double_tap(core, clock)
+    _tap(core)
     _send_message(core, endpoints)
     core.handle_speak(_final("first"))
     core.handle_playback_idle()
@@ -679,7 +699,7 @@ def test_reply_to_prompt_not_spoken_on_mac_does_not_reopen(mocker):
 
 def test_staying_quiet_ends_conversation(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
-    _double_tap(core, clock)
+    _tap(core)
     _send_message(core, endpoints)
     core.handle_speak(_final())
     core.handle_playback_idle()
@@ -693,7 +713,7 @@ def test_staying_quiet_ends_conversation(mocker):
 
 def test_other_app_in_front_ends_conversation_instead_of_listening(mocker):
     core, recorder, injector, endpoints, clock, apps = _mk_conversation_core(mocker)
-    _double_tap(core, clock)
+    _tap(core)
     _send_message(core, endpoints)
     apps["front"] = "com.tinyspeck.slackmacgap"
     core.handle_speak(_final())
@@ -705,7 +725,7 @@ def test_other_app_in_front_ends_conversation_instead_of_listening(mocker):
 def test_duplicate_final_still_reopens(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
     core._spoken_source_keys.append("k")
-    _double_tap(core, clock)
+    _tap(core)
     _send_message(core, endpoints)
     reply = core.handle_speak({**_final(), "source_key": "k"})
     assert reply.get("skipped") == "duplicate"
@@ -714,7 +734,7 @@ def test_duplicate_final_still_reopens(mocker):
 
 def test_manual_press_cancels_pending_reopen(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
-    _double_tap(core, clock)
+    _tap(core)
     _send_message(core, endpoints)
     core.handle_speak(_final())
     clock.return_value += 5
@@ -722,14 +742,3 @@ def test_manual_press_cancels_pending_reopen(mocker):
     assert recorder.start.call_count == 2
     core.handle_playback_idle()  # interrupted speech: no extra reopen
     assert recorder.start.call_count == 2
-
-
-def test_single_tap_is_unchanged_with_conversation_enabled(mocker):
-    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
-    core.handle_hotkey(HotkeyEvent.PTT_DOWN)
-    core.handle_hotkey(HotkeyEvent.TAP_UP)
-    _send_message(core, endpoints)
-    core.handle_speak(_final())
-    core.handle_playback_idle()
-    assert recorder.start.call_count == 1
-    assert not core._conversation

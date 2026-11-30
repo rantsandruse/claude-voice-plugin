@@ -43,7 +43,7 @@ class TapToTalkConfig:
     # key longer than max_tap_ms is ordinary push-to-talk.
     enabled: bool = True
     max_tap_ms: int = 300
-    end_silence_ms: int = 2000
+    end_silence_ms: int = 3500
     # Give up if no speech starts within this long (e.g. an accidental tap).
     no_speech_timeout_s: float = 5.0
     # Hard cap, for noise that never lets the silence detector fire.
@@ -52,20 +52,17 @@ class TapToTalkConfig:
 
 @dataclass(frozen=True)
 class ConversationConfig:
-    # Double-tap the PTT key to start a conversation: each message is sent on
-    # silence (as with tap-to-talk), and after Claude's final spoken reply
-    # the mic reopens by itself. Staying quiet ends the conversation. Needs
-    # tap_to_talk.enabled.
+    # A tap starts a conversation: each message is sent on silence, and
+    # after Claude's final spoken reply the mic reopens by itself. Staying
+    # quiet, or tapping before you speak, ends it. Off: a tap sends one
+    # message and the mic stays closed. Needs tap_to_talk.enabled.
     enabled: bool = True
-    # A second tap this soon after the first starts a conversation instead
-    # of stopping the recording early.
-    double_tap_ms: int = 500
     # Silence that ends a message in a conversation. Longer than tap-to-talk's,
     # since you pause to think more when you're away from the keyboard.
     end_silence_ms: int = 3500
     # How long a reopened mic waits for you to start talking. Long, so you
     # can stop to think (or step away) without losing the conversation.
-    no_speech_timeout_s: float = 300.0
+    no_speech_timeout_s: float = 600.0
     # Wait after speech ends before reopening, so the mic doesn't catch the
     # tail of the voice.
     reopen_delay_ms: int = 500
