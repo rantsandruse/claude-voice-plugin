@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-from .config import CONFIG_DIR, VERBATIM_FLAG_PATH, load_config, load_dotenv_if_present, secrets as read_secrets
+from .config import CONFIG_DIR, current_tts_mode, load_config, load_dotenv_if_present, secrets as read_secrets
 import hashlib
 from .transcript_reader import AssistantMessage, read_new_assistant_since_last_user
 from .text_cleaner import clean_for_tts
@@ -63,12 +63,15 @@ SUMMARY_PROMPT = (
 )
 
 # Added to Claude's context on each prompt while the daemon is running and
-# tts.spoken_section is on.
-SPOKEN_SECTION_RULE = (
+# tts.spoken_section is on. Verbatim mode reads the whole reply, so it only
+# asks for the heads-up, not a Spoken: line.
+HEADS_UP_RULE = (
     "Voice mode is on. If you will use tools before answering, first write "
     "one short plain sentence saying what you're about to do; it is read "
-    "aloud at the first tool call so the listener isn't left in silence. "
-    "End your reply with a final line starting \"Spoken:\" "
+    "aloud at the first tool call so the listener isn't left in silence."
+)
+SPOKEN_SECTION_RULE = HEADS_UP_RULE + (
+    " End your reply with a final line starting \"Spoken:\" "
     "that says the reply for someone listening, not reading: no code, symbols "
     "or file paths. Keep every option, question and decision, one short "
     "sentence each."
@@ -119,7 +122,7 @@ def summarize(text: str, api_key: str) -> str:
         return text
 
 
-def _should_summarize(text: str, config) -> bool:
+def _should_summarize(text: str, config, mode: str) -> bool:
     # Wall-of-text hard cap — nothing this long should ever be spoken
     # verbatim; forced summarize regardless of everything else.
     if len(text) > 5000:
@@ -129,21 +132,9 @@ def _should_summarize(text: str, config) -> bool:
     # hear the exact words the assistant wrote.
     if len(text) < config.tts.min_summarize_chars:
         return False
-    if config.tts.mode == "summary":
+    if mode == "summary":
         return True
     if len(text) > config.tts.summary_threshold:
-        return True
-    return False
-
-
-def _consume_verbatim_flag() -> bool:
-    """One-shot: if the flag file exists, delete it and return True. Used to
-    override summarize-by-default for the very next response."""
-    if VERBATIM_FLAG_PATH.exists():
-        try:
-            VERBATIM_FLAG_PATH.unlink()
-        except OSError:
-            pass  # even a failed unlink shouldn't stop the verbatim behavior
         return True
     return False
 
@@ -172,7 +163,10 @@ def main() -> int:
         if reply is not None and config.tts.enabled and config.tts.spoken_section:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "additionalContext": SPOKEN_SECTION_RULE,
+                "additionalContext": (
+                    HEADS_UP_RULE if current_tts_mode(config) == "verbatim"
+                    else SPOKEN_SECTION_RULE
+                ),
             }}))
         return 0
 
@@ -233,14 +227,15 @@ def main() -> int:
     secrets = read_secrets()
 
     text = cleaned
-    # One-shot override wins over config: user asked for verbatim, they get
-    # verbatim regardless of mode or thresholds.
-    if _consume_verbatim_flag():
+    mode = current_tts_mode(config)
+    # Verbatim: every word as written, regardless of thresholds. No Haiku
+    # round-trip, so mid-turn text plays as soon as the tool call fires.
+    if mode == "verbatim":
         pass
     elif spoken:
         # Claude already wrote it for listening; read it as written.
         text = clean_for_tts(spoken) or cleaned
-    elif _should_summarize(cleaned, config):
+    elif _should_summarize(cleaned, config, mode):
         api_key = secrets.get("ANTHROPIC_API_KEY")
         if api_key:
             text = summarize(cleaned, api_key)

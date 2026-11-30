@@ -6,10 +6,11 @@ import yaml
 
 CONFIG_DIR = Path.home() / ".config" / "claude-voice"
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "config.yaml"
-# One-shot flag file: presence tells the Stop hook to skip summarization
-# for the next response, then delete the file. Written by the daemon when
-# it recognizes the spoken "verbatim" command.
-VERBATIM_FLAG_PATH = CONFIG_DIR / "next-verbatim.flag"
+# Spoken mode chosen by voice: the daemon writes "verbatim" or "summary"
+# here when you say that word, and it overrides tts.mode until you say the
+# other one. Survives daemon restarts.
+TTS_MODE_PATH = CONFIG_DIR / "tts-mode"
+TTS_MODES = ("summary", "verbatim")
 
 
 def load_dotenv_if_present(path: Path | None = None) -> None:
@@ -59,6 +60,9 @@ class ConversationConfig:
     # A second tap this soon after the first starts a conversation instead
     # of stopping the recording early.
     double_tap_ms: int = 500
+    # Silence that ends a message in a conversation. Longer than tap-to-talk's,
+    # since you pause to think more when you're away from the keyboard.
+    end_silence_ms: int = 3500
     # How long a reopened mic waits for you to start talking. Long, so you
     # can stop to think (or step away) without losing the conversation.
     no_speech_timeout_s: float = 300.0
@@ -118,9 +122,11 @@ class TTSConfig:
     enabled: bool = True
     provider: str = "elevenlabs"
     # "summary" (default): Haiku condenses every response before speaking.
-    # "prose": speak verbatim (still auto-summarizes above summary_threshold).
-    # The daemon can flip to a one-shot verbatim override when the user
-    # speaks the "verbatim" command — see VERBATIM_FLAG_PATH.
+    # "verbatim": speak every word as written, with no Haiku call, so text
+    # written before a tool call is spoken right away.
+    # "prose": speak as written, but still summarize above summary_threshold.
+    # Saying "verbatim" or "summary" switches mode until you say the other
+    # — see TTS_MODE_PATH.
     mode: str = "summary"
     summary_threshold: int = 500
     # Floor: short responses skip the Haiku round-trip entirely and are
@@ -198,6 +204,23 @@ def load_config(path: Path | None = None) -> Config:
     with open(path) as fp:
         raw = yaml.safe_load(fp) or {}
     return _merge_dataclass(defaults, raw)
+
+
+def current_tts_mode(config: Config) -> str:
+    """The mode last chosen by voice, else tts.mode from the config."""
+    try:
+        mode = TTS_MODE_PATH.read_text().strip()
+    except OSError:
+        mode = ""
+    return mode if mode in TTS_MODES else config.tts.mode
+
+
+def save_tts_mode(mode: str) -> None:
+    try:
+        TTS_MODE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        TTS_MODE_PATH.write_text(mode + "\n")
+    except OSError:
+        pass
 
 
 def secrets() -> dict[str, str | None]:

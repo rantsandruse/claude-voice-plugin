@@ -12,6 +12,7 @@ tap_to_talk:                  # tap the PTT key instead of holding it: records u
 conversation:                 # double-tap the PTT key: after each spoken reply the mic reopens by itself
   enabled: true
   double_tap_ms: 500          # a second tap within this long starts a conversation (slower = stop early)
+  end_silence_ms: 3500        # in a conversation, send after this much silence (tap-to-talk uses its own, shorter)
   no_speech_timeout_s: 300    # a reopened mic waits this long (5 min) for you to talk; staying quiet ends the conversation
   reopen_delay_ms: 500        # pause after speech ends before listening, so the mic doesn't hear the voice
 
@@ -32,7 +33,7 @@ stt:
 tts:
   enabled: true
   provider: "say"             # say (default, offline, macOS built-in) | elevenlabs (cloud, needs ELEVENLABS_API_KEY)
-  mode: "summary"             # summary (default) | prose. Say "verbatim" (PTT alone) to override for the next response.
+  mode: "summary"             # summary (default) | verbatim (every word, no Haiku, fastest) | prose. Saying "verbatim" or "summary" switches until you say the other.
   summary_threshold: 500      # chars; above this always summarize
   min_summarize_chars: 200    # chars; below this always speak verbatim (skips Haiku even in summary mode)
   max_duration: 60            # seconds; hard cap on any TTS subprocess. Prevents wedged audio from blocking future PTT.

@@ -176,12 +176,11 @@ def test_pretooluse_plays_tick_and_still_sends_speak(tmp_path, mocker):
     assert send.call_args.args[0]["op"] == "speak"
 
 
-def test_verbatim_flag_skips_summarization(tmp_path, mocker):
-    """When the flag file exists, the hook sends raw text and never summarizes
-    — even for a response that would normally cross the threshold."""
-    flag_path = tmp_path / "next-verbatim.flag"
-    flag_path.touch()
-    mocker.patch("claude_voice.hook.VERBATIM_FLAG_PATH", flag_path)
+def test_verbatim_mode_skips_summarization(tmp_path, mocker, tts_mode_path):
+    """In verbatim mode the hook sends raw text and never summarizes — even
+    for a response that would normally cross the threshold — and the mode
+    stays on for the next reply."""
+    tts_mode_path.write_text("verbatim\n")
 
     long_text = "Long response. " * 100  # >500 chars
     jsonl = tmp_path / "t.jsonl"
@@ -208,14 +207,46 @@ def test_verbatim_flag_skips_summarization(tmp_path, mocker):
     summarize_mock.assert_not_called()
     assert send.called
     assert send.call_args.args[0]["text"].startswith("Long response.")
-    assert not flag_path.exists()  # flag consumed
+    assert tts_mode_path.read_text().strip() == "verbatim"  # sticky
 
 
-def test_verbatim_flag_absent_still_summarizes_by_default(tmp_path, mocker):
-    """Without the flag, mode=summary default still routes through summarize()
-    — for a response long enough to clear the min_summarize_chars floor."""
-    flag_path = tmp_path / "next-verbatim.flag"  # deliberately doesn't exist
-    mocker.patch("claude_voice.hook.VERBATIM_FLAG_PATH", flag_path)
+def test_verbatim_mode_reads_body_not_spoken_line(tmp_path, mocker, tts_mode_path):
+    tts_mode_path.write_text("verbatim\n")
+    mocker.patch("claude_voice.hook.load_config", return_value=Config())
+    mocker.patch("claude_voice.hook.read_secrets", return_value={"ANTHROPIC_API_KEY": "k"})
+    summarize_mock = mocker.patch("claude_voice.hook.summarize")
+    send = mocker.patch("claude_voice.hook.send_message", return_value={"ok": True})
+    payload = {"hook_event_name": "Stop", "transcript_path": str(tmp_path / "t.jsonl"),
+               "last_assistant_message": "The full answer.\n\nSpoken: Short version."}
+
+    _run_with_stdin(payload, mocker)
+
+    summarize_mock.assert_not_called()
+    assert send.call_args.args[0]["text"] == "The full answer."
+
+
+def test_summary_mode_file_overrides_config(tmp_path, mocker, tts_mode_path):
+    """Saying "summary" wins over tts.mode: prose in the config."""
+    from claude_voice.config import TTSConfig
+    tts_mode_path.write_text("summary\n")
+    mocker.patch("claude_voice.hook.load_config",
+                 return_value=Config(tts=TTSConfig(mode="prose")))
+    mocker.patch("claude_voice.hook.read_secrets", return_value={"ANTHROPIC_API_KEY": "k"})
+    summarize_mock = mocker.patch("claude_voice.hook.summarize", return_value="short")
+    send = mocker.patch("claude_voice.hook.send_message", return_value={"ok": True})
+    payload = {"hook_event_name": "Stop", "transcript_path": str(tmp_path / "t.jsonl"),
+               "last_assistant_message": "A reply long enough to summarize. " * 10}
+
+    _run_with_stdin(payload, mocker)
+
+    summarize_mock.assert_called_once()
+    assert send.call_args.args[0]["text"] == "short"
+
+
+def test_no_mode_chosen_still_summarizes_by_default(tmp_path, mocker):
+    """With no mode chosen by voice, mode=summary default still routes through
+    summarize() — for a response long enough to clear the min_summarize_chars
+    floor."""
 
     # Long enough to be over min_summarize_chars (default 200)
     long_response = ("This is a long enough response to clear the "
@@ -481,6 +512,15 @@ def test_userpromptsubmit_adds_spoken_rule_while_daemon_runs(mocker, capsys):
     cfg = Config(tts=TTSConfig(spoken_section=True))
     out = json.loads(_ups_stdout(mocker, cfg, {"ok": True}, capsys))
     assert out["hookSpecificOutput"]["additionalContext"] == SPOKEN_SECTION_RULE
+
+
+def test_userpromptsubmit_verbatim_mode_asks_only_for_heads_up(mocker, capsys, tts_mode_path):
+    from claude_voice.config import TTSConfig
+    from claude_voice.hook import HEADS_UP_RULE
+    tts_mode_path.write_text("verbatim\n")
+    cfg = Config(tts=TTSConfig(spoken_section=True))
+    out = json.loads(_ups_stdout(mocker, cfg, {"ok": True}, capsys))
+    assert out["hookSpecificOutput"]["additionalContext"] == HEADS_UP_RULE
 
 
 def test_userpromptsubmit_no_spoken_rule_when_daemon_down(mocker, capsys):

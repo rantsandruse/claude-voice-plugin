@@ -4,6 +4,7 @@ from typing import Callable
 import hashlib
 import importlib.util
 import os
+import re
 import threading
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import time
 import rumps
 from PyObjCTools.AppHelper import callAfter
 
-from .config import Config, CONFIG_DIR, VERBATIM_FLAG_PATH, load_config, load_dotenv_if_present, secrets as read_secrets
+from .config import Config, CONFIG_DIR, TTS_MODES, load_config, save_tts_mode, load_dotenv_if_present, secrets as read_secrets
 from .hotkey import HotkeyListener, HotkeyEvent
 from .endpoint import EndpointDetector
 from .preview import LivePreview
@@ -52,13 +53,14 @@ def _default_dispatch(fn: Callable, args: tuple) -> None:
     threading.Thread(target=fn, args=args, daemon=True).start()
 
 
-def _is_verbatim_command(text: str) -> bool:
-    """Standalone-word match: 'verbatim', case-insensitive, allowing common
-    Whisper punctuation drift ('Verbatim.', 'verbatim,'). Only fires when the
-    entire utterance is the command — 'please summarize verbatim' pastes
-    normally."""
-    token = text.strip().lower().rstrip(".,!?")
-    return token == "verbatim"
+def _mode_command(text: str) -> str | None:
+    """'verbatim' or 'summary' (optionally followed by 'mode') as the whole
+    utterance, case-insensitive, allowing Whisper punctuation drift
+    ('Verbatim.'). Returns the mode, or None — 'please summarize verbatim'
+    pastes normally."""
+    token = " ".join(text.strip().lower().rstrip(".,!?").split())
+    token = token.removesuffix(" mode")
+    return token if token in TTS_MODES else None
 
 
 def _is_more_command(text: str) -> bool:
@@ -68,20 +70,24 @@ def _is_more_command(text: str) -> bool:
     return token in ("more", "tell me more")
 
 
+_REPEAT_PHRASES = {
+    "repeat", "repeat that", "repeat it", "can you repeat", "can you repeat that",
+    "could you repeat that", "again", "say that again", "say it again",
+    "can you say that again", "come again", "what did you say", "what was that",
+    "previously", "before",
+}
+
+
 def _is_repeat_command(text: str) -> bool:
     """A short phrase as the whole utterance: say the last reply again, as
-    it was spoken, without asking Claude."""
-    token = " ".join(text.strip().lower().rstrip(".,!?").split())
-    return token in ("repeat", "again", "say that again", "previously", "before")
-
-
-def _set_verbatim_flag() -> None:
-    """Touch the one-shot flag file the Stop hook reads."""
-    try:
-        VERBATIM_FLAG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        VERBATIM_FLAG_PATH.touch()
-    except OSError:
-        pass
+    it was spoken, without asking Claude. Punctuation and a leading or
+    trailing "please" are ignored ("Can you repeat that, please?")."""
+    words = re.sub(r"[^\w\s']", " ", text.lower()).split()
+    if words[:1] == ["please"]:
+        words = words[1:]
+    if words[-1:] == ["please"]:
+        words = words[:-1]
+    return " ".join(words) in _REPEAT_PHRASES
 
 
 def _text_key(text: str) -> str:
@@ -208,6 +214,9 @@ class DaemonCore:
             if double_tap:
                 print("[daemon] conversation started", file=sys.stderr)
                 self._play_tick("conversation")
+                # Swap in the conversation's longer end-of-message silence.
+                self._stop_endpoint()
+                self._start_handsfree(silence_s=conv.end_silence_ms / 1000)
                 return
             if stop_handsfree:
                 # Second tap: stop listening now instead of waiting for silence.
@@ -247,16 +256,12 @@ class DaemonCore:
             self._preview.start()
         return True
 
-    def _start_handsfree(self, no_speech_timeout_s: float | None = None) -> None:
-        """Keep recording after a tap; the detector ends it on silence."""
+    def _start_handsfree(self, **overrides) -> None:
+        """Keep recording after a tap; the detector ends it on silence.
+        *overrides* (no_speech_timeout_s, silence_s) replace tap-to-talk's."""
         with self._lock:
             self._handsfree = True
-        if no_speech_timeout_s is None:
-            self._endpoint = self._make_endpoint(self._on_endpoint)
-        else:
-            self._endpoint = self._make_endpoint(
-                self._on_endpoint, no_speech_timeout_s=no_speech_timeout_s
-            )
+        self._endpoint = self._make_endpoint(self._on_endpoint, **overrides)
         self._endpoint.start()
 
     def _on_endpoint(self, reason: str) -> None:
@@ -302,7 +307,11 @@ class DaemonCore:
                 self._end_conversation(f"{front} is in front, not {self._conversation_app}")
                 return
         if self._begin_recording("listen"):
-            self._start_handsfree(self._config.conversation.no_speech_timeout_s)
+            conv = self._config.conversation
+            self._start_handsfree(
+                no_speech_timeout_s=conv.no_speech_timeout_s,
+                silence_s=conv.end_silence_ms / 1000,
+            )
 
     def _stop_endpoint(self) -> None:
         if self._endpoint is not None:
@@ -356,13 +365,12 @@ class DaemonCore:
                 )
                 self._on_state_change("idle")
                 return
-            # Hands-free command intercept: if the user spoke just "verbatim",
-            # don't paste it — set the one-shot flag so the next Stop-hook
-            # response skips summarization, then bail out early.
-            if _is_verbatim_command(text):
-                _set_verbatim_flag()
-                self._play_tick("verbatim")
-                self._on_state_change("idle")
+            # Hands-free command intercept: "verbatim" or "summary" alone
+            # switches how replies are spoken from now on; don't paste it.
+            mode = _mode_command(text)
+            if mode is not None:
+                save_tts_mode(mode)
+                self._speak_again(f"{mode.capitalize()} mode.", "mode")
                 return
             if _is_more_command(text):
                 with self._lock:
@@ -599,11 +607,15 @@ class VoiceDaemon(rumps.App):
         )
         make_endpoint = None
         if tap.enabled:
-            def make_endpoint(on_end, no_speech_timeout_s=tap.no_speech_timeout_s):
+            def make_endpoint(
+                on_end,
+                no_speech_timeout_s=tap.no_speech_timeout_s,
+                silence_s=tap.end_silence_ms / 1000,
+            ):
                 return EndpointDetector(
                     recorder.snapshot,
                     on_end,
-                    silence_s=tap.end_silence_ms / 1000,
+                    silence_s=silence_s,
                     no_speech_timeout_s=no_speech_timeout_s,
                     max_s=tap.max_duration_s,
                 )

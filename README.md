@@ -5,8 +5,8 @@ A macOS voice plugin for Claude Code — talk to Claude, hear it back.
 - **Push-to-talk STT** — hold a hotkey, speak, release. The transcript pastes into your focused terminal.
 - **Tap-to-talk** — or tap the hotkey once and just speak; recording stops on its own when you go quiet.
 - **Conversation mode** — double-tap to talk back and forth: after each spoken reply the mic reopens by itself and waits up to 5 minutes (configurable) for you to answer.
-- **Spoken responses** — Claude's answer is read aloud when the turn ends. Configurable summary or verbatim.
-- **Voice commands** — say `repeat` to hear the last reply again (no Claude tokens), `more` for the full text, or `verbatim` to skip the next summary.
+- **Spoken responses** — Claude's answer is read aloud when the turn ends, as a summary or word for word. Say `verbatim` or `summary` to switch; the choice sticks.
+- **Voice commands** — say `repeat` to hear the last reply again (no Claude tokens), `more` for the full text, or `verbatim` / `summary` to switch how replies are read.
 - **Ambient audio feedback** — ticks and interim narration through Claude Code's `UserPromptSubmit` / `PreToolUse` / `Stop` hooks so you can follow along without looking at the screen.
 
 Runs as a lightweight menu-bar app. Works with an unmodified `claude` CLI (no wrapper, no fork).
@@ -19,7 +19,7 @@ cd claude-voice-plugin
 ./install.sh
 
 # Summary mode is the default — add your Anthropic API key so the Stop hook can call Haiku.
-# (If you'd rather not, set tts.mode: "prose" in ~/.config/claude-voice/config.yaml and skip this.)
+# (If you'd rather not, set tts.mode: "verbatim" in ~/.config/claude-voice/config.yaml and skip this.)
 echo "ANTHROPIC_API_KEY=sk-ant-..." >> ~/.config/claude-voice/.env
 
 # Start the daemon — blocks the terminal and leaves 🎙️ in your menu bar
@@ -43,7 +43,7 @@ Everything after this point is reference material — skim as needed.
 - Python 3.11+
 - ~500 MB free disk space (for the Whisper `small` model, downloaded on first use)
 - Apple Silicon recommended: the default STT engine (whisper.cpp) runs on the GPU via Metal
-- **`ANTHROPIC_API_KEY`** — required if you use summary mode (the default). Every response goes through Claude Haiku before being spoken. Skip only if you switch to `tts.mode: "prose"`.
+- **`ANTHROPIC_API_KEY`** — required if you use summary mode (the default). Every response goes through Claude Haiku before being spoken. Skip only if you switch to `tts.mode: "verbatim"`.
 - Optional: API keys for [Deepgram](https://deepgram.com) (STT) and/or [ElevenLabs](https://elevenlabs.io) (TTS) if you want cloud quality
 
 ## Grant macOS Permissions (required)
@@ -64,15 +64,16 @@ Keys you'll actually touch:
 - `hotkey.ptt` — default `alt_r` (Right Option). Also: `alt_l`, `cmd_r`, `f1..f12`.
 - `tap_to_talk` — on by default. A press shorter than `max_tap_ms` (300) starts hands-free recording that ends after `end_silence_ms` (2000) of silence. Raise `end_silence_ms` if it cuts you off mid-thought; set `enabled: false` for push-to-talk only.
 - `stt.provider` — `whisper_cpp` (default, offline, GPU), `whisper_local` (offline, CPU; also the automatic fallback), `parakeet` (offline, `pip install -e '.[parakeet]'`), or `deepgram` (cloud). Compare them on your own voice with `scripts/bench_stt.py`.
+- `conversation.end_silence_ms` — how long you can pause mid-message in a conversation before it's sent. Default `3500`; raise it if it sends before you've finished.
 - `conversation.no_speech_timeout_s` — how long the reopened mic waits for you to start talking before the conversation ends. Default `300` (5 minutes); lower it if background noise gets sent, raise it for longer pauses.
 - `tts.provider` — `say` (default, offline, macOS built-in) or `elevenlabs` (cloud).
-- `tts.mode` — `summary` (default, Haiku condenses) or `prose` (verbatim).
+- `tts.mode` — `summary` (default, Haiku condenses), `verbatim` (every word, no Haiku, fastest) or `prose` (as written, but long replies still summarized). Saying `verbatim` or `summary` overrides this until you say the other.
 
 Put API keys in `~/.config/claude-voice/.env`:
 ```
 DEEPGRAM_API_KEY=...     # optional: only needed if you set stt.provider: "deepgram"
 ELEVENLABS_API_KEY=...   # optional: only needed if you set tts.provider: "elevenlabs"
-ANTHROPIC_API_KEY=...    # needed for summary mode (default). Skip only if you set tts.mode: "prose".
+ANTHROPIC_API_KEY=...    # needed for summary mode (default). Skip only if you set tts.mode: "verbatim".
 ```
 
 ## Usage
@@ -83,7 +84,7 @@ Push-to-talk basics are in the [Quick Start](#quick-start). What follows are the
 
 ### Conversation mode
 
-Double-tap the hotkey (two taps within half a second) and start talking. You'll hear Hero. Each message is sent when you stop talking, and after Claude's reply has been read aloud, the mic opens again by itself (Bottle) so you can answer without touching anything. Stay quiet for 5 minutes and the conversation ends (Blow); tap once to pick up again.
+Double-tap the hotkey (two taps within half a second) and start talking. You'll hear Hero. Each message is sent after 3.5 seconds of quiet (a little longer than a single tap's 2, so you can pause to think), and after Claude's reply has been read aloud, the mic opens again by itself (Bottle) so you can answer without touching anything. Stay quiet for 5 minutes and the conversation ends (Blow); tap once to pick up again.
 
 - The mic only reopens after Claude's **final** reply, not after text it speaks while working.
 - While the mic is open it sends whatever it hears, including a TV or someone else talking. Shorten the wait with `conversation.no_speech_timeout_s` if that's a problem.
@@ -100,9 +101,10 @@ Some utterances are intercepted as commands instead of pasted as prompt text. A 
 
 | Say | Effect |
 |---|---|
-| `verbatim` | One-shot: the very next response is spoken in full, skipping the default Haiku summary. After that response, summary mode resumes automatically. |
+| `verbatim` (or `verbatim mode`) | Switches to verbatim mode: from now on every reply is read word for word, with no Haiku summary. Text Claude writes before a tool call is spoken as soon as the tool starts, so you hear progress sooner. Stays on, even across daemon restarts, until you say `summary`. You'll hear "Verbatim mode." |
+| `summary` (or `summary mode`) | Switches back to summary mode: Haiku condenses long replies (or the reply's `Spoken:` line is used). Stays on until you say `verbatim`. |
 | `more` or `tell me more` | Speaks the last response in full, right away. Use it after a summary when you want the details. |
-| `repeat`, `again`, `say that again`, `previously` or `before` | Speaks the last response again, the way it was spoken (summary or `Spoken:` line). Nothing is sent to Claude, so it costs no tokens. Use it if you missed the reply. |
+| `repeat`, `say that again`, `can you repeat that`, `what was that`, `come again`, `again`, `previously`, `before` and similar (a leading or trailing "please" is fine) | Speaks the last response again, the way it was spoken (summary or `Spoken:` line). Nothing is sent to Claude, so it costs no tokens. Use it if you missed the reply. |
 
 ### Summaries
 
@@ -126,7 +128,7 @@ In summary mode, Haiku rewrites each long response for listening. Options, fixes
 | **Funk** | Busy or error — the daemon couldn't complete what you asked (mic denied, PortAudio wedged, etc.) |
 | **Ping** | Claude Code received your prompt (`UserPromptSubmit` hook) |
 | **Purr** | Claude is invoking a tool (`PreToolUse` hook) — heartbeat during work |
-| **Glass** | Voice command acknowledged (`"verbatim"`, `"more"`, `"repeat"`) |
+| **Glass** | Voice command acknowledged (`"verbatim"`, `"summary"`, `"more"`, `"repeat"`) |
 | **Hero** | Conversation started (double-tap) |
 | **Bottle** | Conversation: mic reopened after Claude's reply |
 | **Blow** | Conversation ended (you stayed quiet or switched apps) |

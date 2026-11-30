@@ -163,18 +163,16 @@ def test_generation_does_not_increment_on_empty_transcription():
     injector.assert_not_called()
 
 
-def test_generation_does_not_increment_on_verbatim_command(tmp_path, mocker):
-    """The 'verbatim' hands-free command tweaks the NEXT response's mode; it
-    is not itself a new turn, so gen must not advance."""
-    flag_path = tmp_path / "next-verbatim.flag"
-    mocker.patch("claude_voice.daemon.VERBATIM_FLAG_PATH", flag_path)
+def test_generation_does_not_increment_on_verbatim_command(tts_mode_path):
+    """The 'verbatim' hands-free command changes how later replies are spoken;
+    it is not itself a new turn, so gen must not advance."""
     core, recorder, _, stt, _, _, injector = _mk_core()
     recorder.stop.return_value = _fake_audio()
     stt.transcribe_audio.return_value = "verbatim"
     core.handle_hotkey(HotkeyEvent.PTT_UP)
     assert core.handle_generation({})["generation"] == 0
     injector.assert_not_called()
-    assert flag_path.exists()
+    assert tts_mode_path.read_text().strip() == "verbatim"
 
 
 def test_speak_dropped_when_generation_is_stale():
@@ -228,27 +226,34 @@ def test_replay_handler_calls_playback():
     playback.replay_last.assert_called_once()
 
 
-def test_verbatim_command_sets_flag_and_skips_inject(tmp_path, mocker):
-    """When the user speaks only 'verbatim', the daemon touches the one-shot
-    flag file and does NOT paste the word into the terminal."""
-    flag_path = tmp_path / "next-verbatim.flag"
-    mocker.patch("claude_voice.daemon.VERBATIM_FLAG_PATH", flag_path)
-
-    core, recorder, _, stt, _, _, injector = _mk_core()
+def test_verbatim_command_saves_mode_and_skips_inject(tts_mode_path):
+    """Speaking only 'verbatim' switches to verbatim mode for every reply
+    after it, says so, and does NOT paste the word into the terminal."""
+    core, recorder, _, stt, playback, _, injector = _mk_core()
     recorder.stop.return_value = _fake_audio()
     stt.transcribe_audio.return_value = "verbatim"
 
     core.handle_hotkey(HotkeyEvent.PTT_UP)
 
     injector.assert_not_called()
-    assert flag_path.exists()
+    assert tts_mode_path.read_text().strip() == "verbatim"
+    playback.speak.assert_called_once_with("Verbatim mode.", "mode")
 
 
-def test_verbatim_case_insensitive_and_punctuation_tolerant(tmp_path, mocker):
+def test_summary_command_switches_back(tts_mode_path):
+    tts_mode_path.write_text("verbatim\n")
+    core, recorder, _, stt, _, _, injector = _mk_core()
+    recorder.stop.return_value = _fake_audio()
+    stt.transcribe_audio.return_value = "Summary mode."
+
+    core.handle_hotkey(HotkeyEvent.PTT_UP)
+
+    injector.assert_not_called()
+    assert tts_mode_path.read_text().strip() == "summary"
+
+
+def test_verbatim_case_insensitive_and_punctuation_tolerant(tts_mode_path):
     """Whisper often returns 'Verbatim.' with a trailing period; still counts."""
-    flag_path = tmp_path / "next-verbatim.flag"
-    mocker.patch("claude_voice.daemon.VERBATIM_FLAG_PATH", flag_path)
-
     core, recorder, _, stt, _, _, injector = _mk_core()
     recorder.stop.return_value = _fake_audio()
     stt.transcribe_audio.return_value = "Verbatim."
@@ -256,14 +261,11 @@ def test_verbatim_case_insensitive_and_punctuation_tolerant(tmp_path, mocker):
     core.handle_hotkey(HotkeyEvent.PTT_UP)
 
     injector.assert_not_called()
-    assert flag_path.exists()
+    assert tts_mode_path.read_text().strip() == "verbatim"
 
 
-def test_verbatim_only_matches_standalone_word(tmp_path, mocker):
-    """'please summarize verbatim' should paste, not toggle the flag."""
-    flag_path = tmp_path / "next-verbatim.flag"
-    mocker.patch("claude_voice.daemon.VERBATIM_FLAG_PATH", flag_path)
-
+def test_verbatim_only_matches_standalone_word(tts_mode_path):
+    """'please summarize verbatim' should paste, not switch mode."""
     core, recorder, _, stt, _, _, injector = _mk_core()
     recorder.stop.return_value = _fake_audio()
     stt.transcribe_audio.return_value = "please summarize verbatim"
@@ -271,7 +273,7 @@ def test_verbatim_only_matches_standalone_word(tmp_path, mocker):
     core.handle_hotkey(HotkeyEvent.PTT_UP)
 
     injector.assert_called_once_with("please summarize verbatim")
-    assert not flag_path.exists()
+    assert not tts_mode_path.exists()
 
 
 def test_make_stt_selects_optional_local_backends():
@@ -404,6 +406,7 @@ class FakeEndpoint:
     def __init__(self, on_end):
         self.on_end = on_end
         self.no_speech_timeout_s = None
+        self.silence_s = None
         self.started = self.stopped = False
     def start(self): self.started = True
     def stop(self): self.stopped = True
@@ -412,9 +415,10 @@ class FakeEndpoint:
 def _mk_tap_core():
     core, recorder, _, stt, playback, _, injector = _mk_core()
     endpoints = []
-    def make(on_end, no_speech_timeout_s=None):
+    def make(on_end, no_speech_timeout_s=None, silence_s=None):
         endpoints.append(FakeEndpoint(on_end))
         endpoints[-1].no_speech_timeout_s = no_speech_timeout_s
+        endpoints[-1].silence_s = silence_s
         return endpoints[-1]
     core._make_endpoint = make
     recorder.stop.return_value = _fake_audio(2.0)
@@ -535,6 +539,15 @@ def test_repeat_command_with_nothing_spoken_yet_does_not_inject():
     playback.speak.assert_not_called()
 
 
+def test_repeat_command_accepts_common_phrasings():
+    from claude_voice.daemon import _is_repeat_command
+    for said in ["Can you repeat that, please?", "Say it again.", "Please repeat",
+                 "What was that?", "Come again?", "repeat"]:
+        assert _is_repeat_command(said), said
+    for said in ["repeat the last test", "please run it again", "what was that error about"]:
+        assert not _is_repeat_command(said), said
+
+
 def test_sentence_containing_again_still_pastes():
     core, recorder, _, stt, _, _, injector = _mk_core()
     recorder.stop.return_value = _fake_audio()
@@ -594,7 +607,10 @@ def test_double_tap_starts_conversation_and_keeps_recording(mocker):
     assert core._conversation
     recorder.stop.assert_not_called()  # the second tap didn't stop it
     assert recorder.start.call_count == 1
-    assert len(endpoints) == 1
+    # Same recording, now ended by the conversation's longer silence.
+    assert endpoints[0].stopped
+    assert endpoints[-1].started
+    assert endpoints[-1].silence_s == core._config.conversation.end_silence_ms / 1000
 
 
 def test_slow_second_tap_still_stops_early(mocker):
@@ -618,6 +634,7 @@ def test_mic_reopens_after_final_reply_is_spoken(mocker):
     assert recorder.start.call_count == 2
     assert endpoints[-1].started
     assert endpoints[-1].no_speech_timeout_s == core._config.conversation.no_speech_timeout_s
+    assert endpoints[-1].silence_s == core._config.conversation.end_silence_ms / 1000
 
 
 def test_conversation_keeps_going_across_turns(mocker):

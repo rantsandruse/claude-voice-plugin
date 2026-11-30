@@ -16,3 +16,11 @@ def tmp_path(tmp_path_factory):
     base = Path(tempfile.mkdtemp(prefix="pt", dir="/tmp"))
     yield base
     shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def tts_mode_path(tmp_path, monkeypatch):
+    """Keep tests off the real spoken-mode file in ~/.config."""
+    path = tmp_path / "tts-mode"
+    monkeypatch.setattr("claude_voice.config.TTS_MODE_PATH", path)
+    return path
