@@ -1,6 +1,5 @@
 hotkey:
   ptt: "alt_r"                # pynput key name
-  replay: "cmd+shift+r"       # optional; CLI still works without this
 
 tap_to_talk:                  # tap the PTT key instead of holding it: records until you stop talking
   enabled: true

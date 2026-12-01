@@ -31,9 +31,7 @@ The installer creates `~/.config/claude-voice/` and registers three hooks in `~/
 1. Talk to Claude with **Right Option**. There are only two gestures:
    - **Hold** it, speak, release: one message. The transcript pastes and auto-submits.
    - **Tap** it once and talk: a conversation. Each message is sent after ~3.5 s of silence, and the mic reopens after Claude's reply so you can keep going. Tap before you start speaking to end it (see [Conversations](#conversations)).
-
-   There's no double tap any more: a single tap starts the conversation that a double tap used to.
-2. Wait for Claude's answer — you'll hear a Ping when it starts thinking, a Purr for each tool it runs, and a spoken summary when it's done.
+2. Wait for Claude's answer — you'll hear a Ping when it starts thinking, a soft Purr (easy to miss) each time it runs a tool, and a spoken summary when it's done.
 
 **One-time permissions.** macOS will prompt for **Microphone** access on your first PTT press. Grant **Accessibility** to Terminal (or iTerm) *and* your Python interpreter before the first PTT — full details in [Grant macOS Permissions](#grant-macos-permissions-required) below.
 
@@ -64,7 +62,7 @@ Config lives at `~/.config/claude-voice/config.yaml` — see [`config.yaml.examp
 Keys you'll actually touch:
 
 - `hotkey.ptt` — default `alt_r` (Right Option). Also: `alt_l`, `cmd_r`, `f1..f12`.
-- `tap_to_talk` — on by default. A press shorter than `max_tap_ms` (300) starts hands-free recording. Set `enabled: false` for push-to-talk only.
+- `tap_to_talk` — on by default. A press shorter than `max_tap_ms` (300) counts as a tap and starts a conversation. Set `enabled: false` for push-to-talk only.
 - `stt.provider` — `whisper_cpp` (default, offline, GPU), `whisper_local` (offline, CPU; also the automatic fallback), `parakeet` (offline, `pip install -e '.[parakeet]'`), or `deepgram` (cloud). Compare them on your own voice with `scripts/bench_stt.py`.
 - `conversation.end_silence_ms` — how long you can pause mid-message before it's sent. Default `3500`; raise it if it sends before you've finished.
 - `conversation.enabled` — `false` makes a tap send a single message with no reopening mic.
@@ -169,7 +167,7 @@ In summary mode, Haiku rewrites each long response for listening. Options, fixes
 
 | Sound | Fires on |
 |---|---|
-| **Tink** | PTT press — recording started |
+| **Tink** | Recording started (hold, tap, or a wake spell) |
 | **Pop** | Transcript pasted successfully — you can release your attention |
 | **Funk** | Busy or error — the daemon couldn't complete what you asked (mic denied, PortAudio wedged, etc.) |
 | **Ping** | Claude Code received your prompt (`UserPromptSubmit` hook) |
@@ -178,7 +176,7 @@ In summary mode, Haiku rewrites each long response for listening. Options, fixes
 | **Bottle** | Conversation: mic reopened after Claude's reply |
 | **Blow** | Conversation ended (a goodbye spell, you tapped before speaking, stayed quiet, or switched apps) |
 | **Frog** | Message thrown away (`mumbo jumbo`) |
-| **Hero** | Claude stopped (`hush hush`) |
+| **Hero** | Claude stopped (`hush hush` or `hocus pocus`) |
 
 </details>
 
