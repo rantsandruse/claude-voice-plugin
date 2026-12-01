@@ -5,7 +5,7 @@ A macOS voice plugin for Claude Code — talk to Claude, hear it back.
 - **Push-to-talk STT** — hold a hotkey, speak, release. The transcript pastes into your focused terminal.
 - **Tap-to-talk conversations** — tap the hotkey once and just talk back and forth: each message is sent when you pause, and after each spoken reply the mic reopens by itself, waiting up to 10 minutes (configurable) for you to answer.
 - **Spoken responses** — Claude's answer is read aloud when the turn ends, as a summary or word for word. Say `verbatim` or `summary` to switch; the choice sticks.
-- **Spells** — say `abracadabra` or `open sesame` to start talking, `hush hush` or `hocus pocus` to stop Claude (talking or working) and `hasta la vista` or `bye bye baby` to end a conversation; end a message with `expecto patronum` to send it or `mumbo jumbo` to throw it away. No keyboard needed.
+- **Spells** — say `open sesame` to start talking, `shut up Claude` to stop Claude (talking or working) and `bye bye Claude` to end a conversation; end a message with `expecto patronum` to send it or `mumbo jumbo` to throw it away. No keyboard needed.
 - **Voice commands** — say `repeat` to hear the last reply again (no Claude tokens), `more` for the full text, or `verbatim` / `summary` to switch how replies are read.
 - **Ambient audio feedback** — ticks and interim narration through Claude Code's `UserPromptSubmit` / `PreToolUse` / `Stop` hooks so you can follow along without looking at the screen.
 
@@ -95,11 +95,11 @@ Every word you can say, and the details below:
 
 | Say | When | Does | Needs |
 |---|---|---|---|
-| `abracadabra`, `open sesame` | Any time | Starts talking, like a tap | `spells.always_listen` |
+| `open sesame` | Any time | Starts talking, like a tap | `spells.always_listen` |
 | `expecto patronum` | End of a message | Sends it now | — |
 | `mumbo jumbo` | End of a message | Throws it away | — |
-| `hush hush`, `hocus pocus` | Any time | Stops Claude talking, or working | `spells.always_listen` |
-| `hasta la vista`, `bye bye baby` | End of a message, or any time | Ends the conversation | `spells.always_listen` for "any time" |
+| `shut up Claude` | Any time | Stops Claude talking, or working | `spells.always_listen` |
+| `bye bye Claude` | End of a message, or any time | Ends the conversation | `spells.always_listen` for "any time" |
 | `repeat`, `say that again`, … | As the whole message | Replays the last reply | — |
 | `more` | As the whole message | Reads the last reply in full | — |
 | `verbatim` / `summary` | As the whole message | Switches how replies are read, until you switch back | — |
@@ -110,13 +110,14 @@ Every word you can say, and the details below:
 
 Tap the hotkey once and start talking. Each message is sent after 3.5 seconds of quiet (tap again to send sooner), and after Claude's reply has been read aloud, the mic opens again by itself (Bottle) so you can answer without touching anything.
 
-**To stop:** say `hasta la vista` or `bye bye baby` (at the end of a message, or any time with `spells.always_listen`), tap while the mic is waiting, before you've said anything, or just stay quiet for 10 minutes. You'll hear Blow. Tap again any time to start a new conversation.
+**To stop:** say `bye bye Claude` (at the end of a message, or any time with `spells.always_listen`), tap while the mic is waiting, before you've said anything, or just stay quiet for 10 minutes. You'll hear Blow. Tap again any time to start a new conversation.
 
 - The mic only reopens after Claude's **final** reply, not after text it speaks while working.
 - While the mic is open it sends whatever it hears, including a TV or someone else talking. Shorten the wait with `conversation.no_speech_timeout_s` if that's a problem.
 - It only reopens for messages you spoke in the conversation. Replies to prompts you typed, or sent from your phone with Remote Control, don't open the Mac's mic.
 - It only reopens if the app you were talking to is still in front, so your words can't paste into another window.
 - Pressing the hotkey while Claude is talking interrupts, as usual. The conversation carries on after your message.
+- The mic never records Claude. Speech that arrives while you're talking (from another session, say) waits until you finish. If the mic is only waiting and you haven't said anything, the speech plays first and the mic listens again after it.
 - Holding the key (push-to-talk) sends one message as usual; if a conversation is going, it carries on.
 
 Settings live under `conversation:` in `config.yaml` (how long a pause ends a message, how long to wait for you, `enabled: false` for one message per tap).
@@ -134,15 +135,15 @@ Some utterances are intercepted as commands instead of pasted as prompt text. A 
 
 ### Spells
 
-Spoken phrases that work without touching the keyboard. They're matched loosely, so the transcriber's near-misses ("expect a patronum", "has to la vista") still count.
+Spoken phrases that work without touching the keyboard. They're matched loosely, so the transcriber's near-misses ("expect a patronum", "bye bye cloud") still count.
 
 | Say | When | Effect |
 |---|---|---|
-| `abracadabra` or `open sesame` | Any time | Starts talking, like a tap. Cuts Claude off if it's speaking. |
+| `open sesame` | Any time | Starts talking, like a tap. Cuts Claude off if it's speaking. |
 | `expecto patronum` | At the end of a message | Sends it right away, without the phrase, instead of waiting for the pause. |
 | `mumbo jumbo` | At the end of a message | Throws the message away (Frog). In a conversation the mic listens again. |
-| `hasta la vista` or `bye bye baby` | At the end of a message, or any time | Ends the conversation: the mic won't reopen after Claude's reply. Anything you said before it is sent first. |
-| `hush hush` or `hocus pocus` | Any time | Stops Claude talking (Hero). If Claude is working on your message, also presses Escape to stop it — only in your terminal, and once per turn. In a conversation the mic then listens for your next message. |
+| `bye bye Claude` | At the end of a message, or any time | Ends the conversation: the mic won't reopen after Claude's reply. Anything you said before it is sent first. |
+| `shut up Claude` | Any time | Stops Claude talking (Hero). If Claude is working on your message, also presses Escape to stop it — only in your terminal, and once per turn. In a conversation the mic then listens for your next message. |
 
 `expecto patronum`, `mumbo jumbo` and the goodbye spells at the end of a message work out of the box. They act the moment the live caption hears them (needs `feedback.live_preview` and the `whisper_cpp` provider); otherwise they're applied when the message ends.
 
@@ -176,7 +177,7 @@ In summary mode, Haiku rewrites each long response for listening. Options, fixes
 | **Bottle** | Conversation: mic reopened after Claude's reply |
 | **Blow** | Conversation ended (a goodbye spell, you tapped before speaking, stayed quiet, or switched apps) |
 | **Frog** | Message thrown away (`mumbo jumbo`) |
-| **Hero** | Claude stopped (`hush hush` or `hocus pocus`) |
+| **Hero** | Claude stopped (`shut up Claude`) |
 
 </details>
 

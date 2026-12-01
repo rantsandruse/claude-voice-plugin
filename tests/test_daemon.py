@@ -786,7 +786,7 @@ def test_send_phrase_in_caption_ends_tapped_message_now(mocker):
 def test_end_phrase_sends_then_ends_conversation(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
     _tap(core)
-    core._stt.transcribe_audio.return_value = "Commit it. Hasta la vista."
+    core._stt.transcribe_audio.return_value = "Commit it. Bye bye, Claude."
     _send_message(core, endpoints)
     injector.assert_called_once_with("Commit it.")
     assert not core._conversation
@@ -798,23 +798,23 @@ def test_end_phrase_sends_then_ends_conversation(mocker):
 def test_end_phrase_alone_just_ends_conversation(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
     _tap(core)
-    core._stt.transcribe_audio.return_value = "hasta la vista"
+    core._stt.transcribe_audio.return_value = "bye bye claude"
     _send_message(core, endpoints)
     injector.assert_not_called()
     assert not core._conversation
     assert recorder.start.call_count == 1
 
 
-def test_second_end_phrase_works_too(mocker):
+def test_end_phrase_misheard_still_counts(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
     _tap(core)
-    core._stt.transcribe_audio.return_value = "Thanks, bye bye baby."
+    core._stt.transcribe_audio.return_value = "Thanks, bye-bye cloud."
     _send_message(core, endpoints)
     injector.assert_called_once_with("Thanks")
     assert not core._conversation
 
 
-def test_hocus_pocus_still_stops_claude():
+def test_stop_spell_stops_claude():
     core, _, _, _, playback, _, _ = _mk_core()
     playback.spoken_between.return_value = []
     core.handle_spell("stop")
@@ -824,7 +824,7 @@ def test_hocus_pocus_still_stops_claude():
 def test_end_phrase_in_caption_ends_tapped_message_now(mocker):
     core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
     _tap(core)
-    core.handle_preview_text("that's all hasta la vista")
+    core.handle_preview_text("that's all bye bye claude")
     assert endpoints[-1].stopped
 
 
@@ -892,7 +892,7 @@ def test_stop_spell_never_escapes_into_other_apps():
 
 def test_spell_spoken_by_claude_is_ignored():
     core, _, _, _, playback, _, _ = _mk_core()
-    playback.spoken_between.return_value = ["Say hush hush to stop me."]
+    playback.spoken_between.return_value = ["Say shut up Claude to stop me."]
     core.handle_spell("stop", 10.0, 11.0)
     playback.spoken_between.assert_called_once_with(10.0, 11.0)
     playback.interrupt.assert_not_called()
@@ -917,3 +917,58 @@ def test_log_lines_start_with_the_time():
     lines = buf.getvalue().splitlines()
     assert [l[9:] for l in lines] == ["[daemon] one", "two", "three"]
     assert all(l[2] == ":" and l[5] == ":" for l in lines)
+
+
+# --- The mic never records Claude ------------------------------------------
+
+def test_speech_is_held_while_the_mic_records():
+    core, recorder, _, stt, playback, _, injector = _mk_core()
+    recorder.stop.return_value = _fake_audio()
+    stt.transcribe_audio.return_value = "hi"
+    core.handle_hotkey(HotkeyEvent.PTT_DOWN)
+    playback.hold.assert_called_once()
+    playback.release.assert_not_called()
+    core.handle_hotkey(HotkeyEvent.PTT_UP)
+    playback.release.assert_called_once()
+
+
+def test_speech_waits_for_you_to_finish_talking(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    endpoints[-1].heard_speech = True  # you're mid-message
+    core.handle_speak({"op": "speak", "text": "Other session done.", "response_id": "o"})
+    recorder.stop.assert_not_called()  # still recording you
+    core._playback.speak.assert_called_once()  # queued by the held player
+
+
+def test_speech_takes_over_a_mic_that_is_only_waiting(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    endpoints[-1].heard_speech = False  # you haven't said anything
+    core.handle_speak({"op": "speak", "text": "Other session done.", "response_id": "o"})
+    assert endpoints[-1].stopped
+    recorder.stop.assert_called_once()
+    injector.assert_not_called()
+    core._playback.speak.assert_called_once()
+    assert core._conversation  # not ended
+    core.handle_playback_idle()
+    assert recorder.start.call_count == 2  # listening again after it
+
+
+def test_a_very_long_hold_is_sent():
+    core, recorder, _, stt, playback, _, injector = _mk_core()
+    recorder.stop.return_value = _fake_audio()
+    stt.transcribe_audio.return_value = "stuck key"
+    core.handle_hotkey(HotkeyEvent.PTT_DOWN)
+    core._end_long_hold(core._recording_started_at)
+    injector.assert_called_once_with("stuck key")
+    playback.release.assert_called()
+    core.handle_hotkey(HotkeyEvent.PTT_UP)  # the late real release
+    assert recorder.stop.call_count == 1
+
+
+def test_long_hold_limit_ignores_an_older_recording():
+    core, recorder, _, stt, playback, _, injector = _mk_core()
+    core.handle_hotkey(HotkeyEvent.PTT_DOWN)
+    core._end_long_hold(core._recording_started_at - 1)
+    recorder.stop.assert_not_called()

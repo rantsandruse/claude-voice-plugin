@@ -289,3 +289,32 @@ def test_pace_is_learned_only_from_utterances_that_finish():
     p._mark_ended_locked(finished=True)
     assert 2.5 < p._history[-1][3] < 3.1
     assert p._words_per_s != 3.0
+
+
+def test_held_speech_waits_and_plays_on_release():
+    proc = _proc()
+    idle = []
+    provider = _provider(proc)
+    p = PlaybackController(provider, on_idle=lambda: idle.append(1))
+    p.hold()
+    p.speak("later", "r1")
+    assert _spoken(provider) == []
+    assert p.is_playing()  # queued counts, so nothing reopens the mic over it
+    p.release()
+    assert _spoken(provider) == ["later"]
+
+
+def test_hold_does_not_cut_off_speech_already_playing():
+    h1, h2 = _proc(), _proc()
+    idle = []
+    provider = _provider(h1, h2)
+    p = PlaybackController(provider, on_idle=lambda: idle.append(1))
+    p.speak("first", "r1")
+    p.hold()
+    p.speak("second", "r2")
+    h1._mock_wraps.finish()
+    time.sleep(0.05)
+    assert _spoken(provider) == ["first"]  # second waits for the release
+    assert idle == []  # and it isn't idle with speech waiting
+    p.release()
+    assert _spoken(provider) == ["first", "second"]

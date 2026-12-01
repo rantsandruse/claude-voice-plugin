@@ -5,13 +5,13 @@ Two kinds:
 - Said at the end of a message ("expecto patronum" to send, "mumbo jumbo"
   to throw it away). These are found in text the transcriber already
   produces, so they need nothing extra.
-- Said any time ("abracadabra" to start talking, "hush hush" to stop
-  Claude, "hasta la vista" to end a conversation). SpellListener keeps a
+- Said any time ("open sesame" to start talking, "shut up Claude" to
+  stop Claude, "bye bye Claude" to end a conversation). SpellListener keeps a
   mic open while you're not recording, and transcribes stretches of
   speech locally to look for them.
 
 Matching is loose: the transcriber spells made-up words however it likes
-("expect a patronum", "has to la vista"), so phrases are compared with spaces
+("expect a patronum", "bye bye cloud"), so phrases are compared with spaces
 removed and a similarity threshold rather than exactly.
 """
 from __future__ import annotations

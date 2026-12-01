@@ -43,16 +43,39 @@ class PlaybackController:
         self._history: deque[list] = deque(maxlen=32)
         # Speaking pace, learned from utterances that played to the end.
         self._words_per_s = 3.0
+        # While held (the mic is recording), new speech waits in the queue.
+        self._held = False
         self._lock = threading.Lock()
 
     def speak(self, text: str, response_id: str) -> bool:
         """Play now if idle, otherwise queue. False only if playback could
         not be started at all (both providers failed)."""
         with self._lock:
-            if self._busy_locked():
+            if self._held or self._busy_locked():
                 self._queue.append((response_id, text))
                 return True
             return self._start_locked(text, response_id)
+
+    def hold(self) -> None:
+        """Queue new speech instead of playing it, so the mic that's
+        recording doesn't hear it. Doesn't stop speech already playing."""
+        with self._lock:
+            self._held = True
+
+    def release(self) -> None:
+        """Stop holding, and play whatever queued up meanwhile."""
+        with self._lock:
+            self._held = False
+            if self._busy_locked():
+                return
+            self._start_next_locked()
+
+    def _start_next_locked(self) -> bool:
+        while self._queue:
+            response_id, text = self._queue.popleft()
+            if self._start_locked(text, response_id):
+                return True
+        return False
 
     def _busy_locked(self) -> bool:
         return self._current is not None and self._current.poll() is None
@@ -105,10 +128,11 @@ class PlaybackController:
             if self._watchdog is not None:
                 self._watchdog.cancel()
                 self._watchdog = None
-            while self._queue:
-                response_id, text = self._queue.popleft()
-                if self._start_locked(text, response_id):
-                    return
+            if self._held:
+                if self._queue:
+                    return  # not idle: it plays when the hold is released
+            elif self._start_next_locked():
+                return
         if self._on_idle is not None:
             self._on_idle()
 

@@ -1,5 +1,6 @@
 hotkey:
   ptt: "alt_r"                # pynput key name
+  max_hold_s: 300             # holding the key longer than this sends it, so a missed key release can't record forever
 
 tap_to_talk:                  # tap the PTT key instead of holding it: records until you stop talking
   enabled: true
@@ -14,13 +15,13 @@ conversation:                 # a tap starts a conversation: after each spoken r
   no_speech_timeout_s: 600    # a reopened mic waits this long (10 min) for you to talk; staying quiet ends the conversation
   reopen_delay_ms: 500        # pause after speech ends before listening, so the mic doesn't hear the voice
 
-spells:                       # spoken phrases, matched loosely; "" turns one off
+spells:                       # spoken phrases, matched loosely; "" turns one off; wake/stop/end take a list too, e.g. ["open sesame", "abracadabra"]
   send: "expecto patronum"    # end a message with this to send it now
   discard: "mumbo jumbo"      # end a message with this to throw it away
-  end: ["hasta la vista", "bye bye baby"]  # end a message with one (or say it any time) to end the conversation
+  end: "bye bye claude"       # end a message with this (or say it any time) to end the conversation
   always_listen: false        # true: keep a mic open for the two below, and for end (local transcription only)
-  wake: ["abracadabra", "open sesame"]  # start talking, like a tap; cuts Claude off (one phrase or a list)
-  stop: ["hush hush", "hocus pocus"]  # stop Claude talking, or working (Escape)
+  wake: "open sesame"         # start talking, like a tap; cuts Claude off
+  stop: "shut up claude"      # stop Claude talking, or working (Escape)
   match: 0.8                  # 0-1: how close a heard phrase must be
 
 stt:

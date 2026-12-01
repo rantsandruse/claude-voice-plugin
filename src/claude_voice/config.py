@@ -33,6 +33,10 @@ def load_dotenv_if_present(path: Path | None = None) -> None:
 class HotkeyConfig:
     ptt: str = "alt_r"
     replay: str = "cmd+shift+r"
+    # Holding the key longer than this sends what you said, as if you'd let
+    # go: a missed key release can't record (or hold back Claude's speech)
+    # forever.
+    max_hold_s: float = 300.0
 
 
 @dataclass(frozen=True)
@@ -78,12 +82,12 @@ class SpellsConfig:
     send: str = "expecto patronum"     # send it now, without the phrase
     discard: str = "mumbo jumbo"       # throw the message away
     # Send it, then end the conversation (also heard any time). One phrase or a list.
-    end: str | list[str] = field(default_factory=lambda: ["hasta la vista", "bye bye baby"])
+    end: str | list[str] = "bye bye claude"
     # Heard any time, with always_listen on:
     always_listen: bool = False
     # Each can be one phrase or a list of them.
-    wake: str | list[str] = field(default_factory=lambda: ["abracadabra", "open sesame"])  # start talking, like a tap; cuts Claude off
-    stop: str | list[str] = field(default_factory=lambda: ["hush hush", "hocus pocus"])  # stop Claude talking or working
+    wake: str | list[str] = "open sesame"     # start talking, like a tap; cuts Claude off
+    stop: str | list[str] = "shut up claude"  # stop Claude talking or working
     # 0-1: how close a heard phrase must be. Lower catches more mishearings
     # but also more false alarms.
     match: float = 0.8

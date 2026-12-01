@@ -91,7 +91,7 @@ def _is_repeat_command(text: str) -> bool:
     return " ".join(words) in _REPEAT_PHRASES
 
 
-# Apps where Escape stops Claude Code. Escape for "hush hush" only goes to
+# Apps where Escape stops Claude Code. Escape for "shut up Claude" only goes to
 # these, or to the app the last message was pasted into.
 _TERMINAL_APPS = {
     "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
@@ -190,8 +190,8 @@ class DaemonCore:
         self._conversation_app: str | None = None
         self._frontmost = frontmost_fn
         self._escape = escape_fn
-        # Between a prompt being submitted and its final reply: what "hush
-        # hush" stops with Escape. Cleared after one Escape, so a turn that
+        # Between a prompt being submitted and its final reply: what "shut
+        # up Claude" stops with Escape. Cleared after one Escape, so a turn that
         # ends without a spoken reply can't lead to a double Escape (which
         # opens Claude Code's rewind menu).
         self._claude_working = False
@@ -268,12 +268,44 @@ class DaemonCore:
             self._play_tick("busy")
             return False
         self._recording = True
-        self._recording_started_at = time.monotonic()
+        started = self._recording_started_at = time.monotonic()
+        # Claude's speech waits while the mic records, so it isn't recorded.
+        self._playback.hold()
+        timer = threading.Timer(self._config.hotkey.max_hold_s, self._end_long_hold, args=(started,))
+        timer.daemon = True
+        timer.start()
         self._on_state_change("recording")
         self._play_tick(tick)
         if self._preview is not None:
             self._preview.start()
         return True
+
+    def _end_long_hold(self, started: float) -> None:
+        """The key has been held for hotkey.max_hold_s: send it now."""
+        with self._lock:
+            if not self._recording or self._handsfree or self._recording_started_at != started:
+                return
+            self._swallow_release = True  # the real release, if it comes
+        print(f"[daemon] key held {self._config.hotkey.max_hold_s:.0f} s; sending", file=sys.stderr)
+        self._finish_recording()
+
+    def _yield_waiting_mic(self) -> None:
+        """Speech is about to play while the mic is open. If you haven't
+        started talking, close the mic, let it play, and listen again after
+        it (in a conversation). If you're mid-message, it waits until you
+        finish."""
+        with self._lock:
+            endpoint = self._endpoint
+            waiting = (self._recording and self._handsfree and endpoint is not None
+                       and not endpoint.heard_speech)
+            if waiting:
+                self._handsfree = False
+                self._reopen_pending = self._conversation
+        if waiting:
+            print("[daemon] speech arrived while the mic was waiting; listening again after it",
+                  file=sys.stderr)
+            self._stop_endpoint()
+            self._discard_recording()
 
     def _start_handsfree(self, **overrides) -> None:
         """Keep recording after a tap; the detector ends it on silence.
@@ -345,6 +377,7 @@ class DaemonCore:
             self._recorder.stop()
         except Exception as e:
             print(f"[daemon] recorder stop failed: {e}", file=sys.stderr)
+        self._playback.release()
         self._on_state_change("idle")
 
     def _finish_recording(self) -> None:
@@ -356,10 +389,12 @@ class DaemonCore:
         if self._preview is not None:
             self._preview.stop()
         with self._lock:
-            if self._busy:
-                print("[daemon] still transcribing the last message; this one is dropped", file=sys.stderr)
-                self._play_tick("busy")
-                return
+            busy = self._busy
+        if busy:
+            print("[daemon] still transcribing the last message; this one is dropped", file=sys.stderr)
+            self._play_tick("busy")
+            self._discard_recording()
+            return
         try:
             audio_data = self._recorder.stop()
         except Exception as e:
@@ -367,6 +402,8 @@ class DaemonCore:
             self._on_state_change("error")
             self._play_tick("busy")
             return
+        finally:
+            self._playback.release()
         if audio_data is None:
             print("[daemon] recording too short or empty; nothing to send", file=sys.stderr)
             self._on_state_change("idle")
@@ -668,8 +705,10 @@ class DaemonCore:
             self._last_spoken_text_key = text_key
             self._last_full_text = msg.get("full_text") or text
             self._last_text = text
+        self._yield_waiting_mic()
         self._playback.speak(text, response_id)
-        self._on_state_change("playing")
+        if not self._recording:  # otherwise it waits for you to finish
+            self._on_state_change("playing")
         return {"ok": True}
 
     def handle_replay(self, _msg: dict) -> dict:
