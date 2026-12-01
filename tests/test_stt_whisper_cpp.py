@@ -88,3 +88,13 @@ def test_preview_already_aborted_skips_model(mocker):
     p = WhisperCppProvider(WhisperCppConfig())
     assert p.transcribe_preview(np.zeros(16000, dtype=np.float32), lambda: True) == ""
     model.transcribe.assert_not_called()
+
+
+def test_hinted_passes_initial_prompt_and_plain_resets_it(mocker):
+    model, _ = _patch_model(mocker, ["hocus pocus"])
+    p = WhisperCppProvider(WhisperCppConfig())
+    assert p.transcribe_hinted(np.zeros(16000, dtype=np.float32), "Hocus pocus.") == "hocus pocus"
+    assert model.transcribe.call_args.kwargs["initial_prompt"] == "Hocus pocus."
+    p.transcribe_audio(np.zeros(16000, dtype=np.float32), 16000)
+    # pywhispercpp keeps parameters between calls: plain must clear it.
+    assert model.transcribe.call_args.kwargs["initial_prompt"] == ""

@@ -69,6 +69,27 @@ class ConversationConfig:
 
 
 @dataclass(frozen=True)
+class SpellsConfig:
+    # Spoken phrases that control the plugin. Matched loosely, so the
+    # transcriber's near-misses ("expect a patronum") still count. Set a
+    # phrase to "" to turn it off.
+    # Said at the end of a message (needs feedback.live_preview to act
+    # before the pause ends; otherwise it's applied when the message ends):
+    send: str = "expecto patronum"     # send it now, without the phrase
+    discard: str = "mumbo jumbo"       # throw the message away
+    # Send it, then end the conversation (also heard any time). One phrase or a list.
+    end: str | list[str] = field(default_factory=lambda: ["hasta la vista", "bye bye baby"])
+    # Heard any time, with always_listen on:
+    always_listen: bool = False
+    # Each can be one phrase or a list of them.
+    wake: str | list[str] = field(default_factory=lambda: ["abracadabra", "open sesame"])  # start talking, like a tap; cuts Claude off
+    stop: str | list[str] = field(default_factory=lambda: ["hush hush", "hocus pocus"])  # stop Claude talking or working
+    # 0-1: how close a heard phrase must be. Lower catches more mishearings
+    # but also more false alarms.
+    match: float = 0.8
+
+
+@dataclass(frozen=True)
 class WhisperLocalConfig:
     model: str = "small"
     device: str = "auto"
@@ -170,6 +191,7 @@ class Config:
     hotkey: HotkeyConfig = field(default_factory=HotkeyConfig)
     tap_to_talk: TapToTalkConfig = field(default_factory=TapToTalkConfig)
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
+    spells: SpellsConfig = field(default_factory=SpellsConfig)
     stt: STTConfig = field(default_factory=STTConfig)
     tts: TTSConfig = field(default_factory=TTSConfig)
     inject: InjectConfig = field(default_factory=InjectConfig)

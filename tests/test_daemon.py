@@ -742,3 +742,165 @@ def test_manual_press_cancels_pending_reopen(mocker):
     assert recorder.start.call_count == 2
     core.handle_playback_idle()  # interrupted speech: no extra reopen
     assert recorder.start.call_count == 2
+
+
+# --- Spells --------------------------------------------------------------
+
+def test_send_phrase_is_stripped_before_pasting():
+    core, recorder, _, stt, _, _, injector = _mk_core()
+    recorder.stop.return_value = _fake_audio()
+    stt.transcribe_audio.return_value = "Run the tests. Expecto patronum."
+    core.handle_hotkey(HotkeyEvent.PTT_UP)
+    injector.assert_called_once_with("Run the tests.")
+
+
+def test_discard_phrase_throws_message_away():
+    core, recorder, _, stt, _, _, injector = _mk_core()
+    recorder.stop.return_value = _fake_audio()
+    stt.transcribe_audio.return_value = "Delete everything. Mumbo jumbo."
+    core.handle_hotkey(HotkeyEvent.PTT_UP)
+    injector.assert_not_called()
+
+
+def test_discard_in_conversation_listens_again(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    core._stt.transcribe_audio.return_value = "never mind, mumbo jumbo"
+    _send_message(core, endpoints)
+    injector.assert_not_called()
+    assert core._conversation
+    assert recorder.start.call_count == 2  # listening again
+
+
+def test_send_phrase_in_caption_ends_tapped_message_now(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    core._stt.transcribe_audio.return_value = "run the tests expecto patronum"
+    core.handle_preview_text("run the tests expecto")  # not yet
+    injector.assert_not_called()
+    core.handle_preview_text("run the tests expecto patronum")
+    assert endpoints[-1].stopped
+    injector.assert_called_once_with("run the tests")
+
+
+def test_end_phrase_sends_then_ends_conversation(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    core._stt.transcribe_audio.return_value = "Commit it. Hasta la vista."
+    _send_message(core, endpoints)
+    injector.assert_called_once_with("Commit it.")
+    assert not core._conversation
+    core.handle_speak(_final())
+    core.handle_playback_idle()
+    assert recorder.start.call_count == 1  # the mic stays closed
+
+
+def test_end_phrase_alone_just_ends_conversation(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    core._stt.transcribe_audio.return_value = "hasta la vista"
+    _send_message(core, endpoints)
+    injector.assert_not_called()
+    assert not core._conversation
+    assert recorder.start.call_count == 1
+
+
+def test_second_end_phrase_works_too(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    core._stt.transcribe_audio.return_value = "Thanks, bye bye baby."
+    _send_message(core, endpoints)
+    injector.assert_called_once_with("Thanks")
+    assert not core._conversation
+
+
+def test_hocus_pocus_still_stops_claude():
+    core, _, _, _, playback, _, _ = _mk_core()
+    playback.spoken_between.return_value = []
+    core.handle_spell("stop")
+    playback.interrupt.assert_called_once()
+
+
+def test_end_phrase_in_caption_ends_tapped_message_now(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    core.handle_preview_text("that's all hasta la vista")
+    assert endpoints[-1].stopped
+
+
+def test_end_spell_while_claude_works_keeps_mic_closed(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    _tap(core)
+    _send_message(core, endpoints)
+    core.handle_spell("end")
+    assert not core._conversation
+    core.handle_speak(_final())
+    core.handle_playback_idle()
+    assert recorder.start.call_count == 1
+    core._playback.interrupt.assert_not_called()  # the reply still plays
+
+
+def test_caption_phrase_ignored_when_not_tapped():
+    core, recorder, _, stt, _, _, injector = _mk_core()
+    core.handle_hotkey(HotkeyEvent.PTT_DOWN)  # holding the key
+    core.handle_preview_text("run the tests expecto patronum")
+    recorder.stop.assert_not_called()
+
+
+def test_wake_spell_acts_like_a_tap(mocker):
+    core, recorder, injector, endpoints, clock, _ = _mk_conversation_core(mocker)
+    core.handle_spell("wake")
+    assert recorder.start.call_count == 1
+    assert core._conversation and endpoints[-1].started
+
+
+def test_stop_spell_cuts_speech_and_escapes_while_claude_works(mocker):
+    core, recorder, injector, endpoints, clock, apps = _mk_conversation_core(mocker)
+    escape = MagicMock()
+    core._escape = escape
+    _tap(core)
+    _send_message(core, endpoints)  # pasted into Terminal
+    core.handle_new_turn({})
+    core.handle_spell("stop")
+    core._playback.interrupt.assert_called()
+    escape.assert_called_once()
+    core.handle_spell("stop")  # once per turn: no double Escape
+    escape.assert_called_once()
+
+
+def test_stop_spell_after_reply_does_not_escape():
+    core, _, _, _, playback, _, _ = _mk_core()
+    escape = MagicMock()
+    core._escape = escape
+    core._frontmost = lambda: "com.apple.Terminal"
+    core.handle_new_turn({})
+    core.handle_speak({"op": "speak", "text": "Done.", "response_id": "r", "final": True})
+    core.handle_spell("stop")
+    playback.interrupt.assert_called()
+    escape.assert_not_called()
+
+
+def test_stop_spell_never_escapes_into_other_apps():
+    core, _, _, _, _, _, _ = _mk_core()
+    escape = MagicMock()
+    core._escape = escape
+    core._frontmost = lambda: "com.tinyspeck.slackmacgap"
+    core.handle_new_turn({})
+    core.handle_spell("stop")
+    escape.assert_not_called()
+
+
+def test_spell_spoken_by_claude_is_ignored():
+    core, _, _, _, playback, _, _ = _mk_core()
+    playback.spoken_between.return_value = ["Say hush hush to stop me."]
+    core.handle_spell("stop", 10.0, 11.0)
+    playback.spoken_between.assert_called_once_with(10.0, 11.0)
+    playback.interrupt.assert_not_called()
+
+
+def test_spell_during_an_unrelated_reply_counts():
+    core, _, _, _, playback, _, _ = _mk_core()
+    playback.spoken_between.return_value = ["The tests pass."]
+    core.handle_spell("stop", 10.0, 11.0)
+    playback.interrupt.assert_called_once()
+

@@ -5,6 +5,7 @@ import time
 
 _KEYSTROKE_PASTE = 'tell application "System Events" to keystroke "v" using command down'
 _KEYSTROKE_RETURN = 'tell application "System Events" to keystroke return'
+_KEY_ESCAPE = 'tell application "System Events" to key code 53'
 
 
 def _run_osascript(script: str, label: str) -> None:
@@ -35,6 +36,11 @@ def frontmost_app() -> str | None:
         return str(app.bundleIdentifier()) if app is not None else None
     except Exception:
         return None
+
+
+def press_escape() -> None:
+    """Escape in the app in front: stops Claude Code mid-turn."""
+    _run_osascript(_KEY_ESCAPE, "escape")
 
 
 def inject(text: str, auto_submit: bool = False) -> None:

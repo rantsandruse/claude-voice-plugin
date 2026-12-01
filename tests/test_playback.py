@@ -253,3 +253,39 @@ def test_on_idle_fires_when_queue_drains_but_not_after_interrupt():
     pc.speak("three", "r3")
     pc.interrupt()
     assert not idle.wait(0.3)
+
+
+def test_spoken_between_reports_what_was_playing():
+    proc = _proc()
+    p = PlaybackController(_provider(proc))
+    t0 = time.monotonic()
+    p.speak("Say hocus pocus to stop me.", "r1")
+    assert p.spoken_between(t0, t0 + 0.1) == ["Say hocus pocus to stop me."]  # still playing
+    proc.finish()
+    assert _wait_for(lambda: not p.is_playing())
+    ended = time.monotonic()
+    assert p.spoken_between(ended, ended, lag=0.5) == ["Say hocus pocus to stop me."]  # speaker lag
+    assert p.spoken_between(ended + 1.0, ended + 2.0, lag=0.5) == []  # you, after it ended
+    assert p.spoken_between(t0 - 5.0, t0 - 1.0) == []  # before it started
+
+
+def test_spoken_between_narrows_to_the_words_playing_then():
+    p = PlaybackController(_provider())
+    filler = " ".join(f"word{i}" for i in range(40))
+    # 42 words over 14 s: 3 words a second, "hush hush" in the first second.
+    p._history.append([100.0, 114.0, "Say hush hush to stop me. " + filler, 3.0])
+    assert "hush hush" in p.spoken_between(100.2, 100.8)[0]  # Claude saying it
+    late = p.spoken_between(108.0, 109.0)
+    assert late and "hush" not in late[0]  # you, while it reads the rest
+
+
+def test_pace_is_learned_only_from_utterances_that_finish():
+    p = PlaybackController(_provider())
+    p._history.append([0.0, None, "one two three four five six", None])
+    p._history[-1][0] = time.monotonic() - 1.0
+    p._mark_ended_locked()  # interrupted: says nothing about pace
+    assert p._words_per_s == 3.0
+    p._history.append([time.monotonic() - 2.0, None, "one two three four five six", None])
+    p._mark_ended_locked(finished=True)
+    assert 2.5 < p._history[-1][3] < 3.1
+    assert p._words_per_s != 3.0

@@ -1,7 +1,9 @@
 from __future__ import annotations
 from collections import deque
+import math
 import subprocess
 import threading
+import time
 from typing import Callable
 import sys
 from .tts.base import TTSProvider
@@ -34,6 +36,13 @@ class PlaybackController:
         self._watchdog: threading.Timer | None = None
         self._queue: deque[tuple[str, str]] = deque()  # (response_id, text)
         self._last: tuple[str, str] | None = None  # (response_id, text)
+        # [start, end, text, rate] of recent utterances (time.monotonic();
+        # end is None while playing; rate in words/s, None unless it played
+        # to the end), so the spell listener can tell Claude's voice from
+        # yours.
+        self._history: deque[list] = deque(maxlen=32)
+        # Speaking pace, learned from utterances that played to the end.
+        self._words_per_s = 3.0
         self._lock = threading.Lock()
 
     def speak(self, text: str, response_id: str) -> bool:
@@ -64,6 +73,7 @@ class PlaybackController:
             return False
         self._current = handle
         self._last = (response_id, text)
+        self._history.append([time.monotonic(), None, text, None])
         # Auto-kill guard: if the subprocess is still alive after
         # max_duration_seconds, terminate it. Prevents zombie say/afplay
         # from blocking future PTT presses. Daemon-thread so it doesn't
@@ -91,6 +101,7 @@ class PlaybackController:
             if self._current is not handle:
                 return
             self._current = None
+            self._mark_ended_locked(finished=True)
             if self._watchdog is not None:
                 self._watchdog.cancel()
                 self._watchdog = None
@@ -117,6 +128,7 @@ class PlaybackController:
             self._current = None
             self._watchdog = None
             self._queue.clear()
+            self._mark_ended_locked()
         if watchdog is not None:
             watchdog.cancel()
         if proc is None or proc.poll() is not None:
@@ -136,6 +148,39 @@ class PlaybackController:
                     pass  # zombie — leave it to the OS reaper
         except Exception:
             pass
+
+    def _mark_ended_locked(self, finished: bool = False) -> None:
+        if not self._history or self._history[-1][1] is not None:
+            return
+        entry = self._history[-1]
+        entry[1] = time.monotonic()
+        words, secs = len(entry[2].split()), entry[1] - entry[0]
+        if finished and words >= 3 and secs >= 1.0:
+            # Cut-off utterances would make the pace look faster than it is.
+            entry[3] = words / secs
+            self._words_per_s = 0.7 * self._words_per_s + 0.3 * entry[3]
+
+    def spoken_between(
+        self, start: float, end: float, lag: float = 1.0, slack: float = 2.0,
+    ) -> list[str]:
+        """The words that were likely coming out of the speaker from *start*
+        to *end* (time.monotonic()), one string per utterance. Positions are
+        estimated from the speaking pace, so *slack* seconds of words are
+        added either side. *lag* allows for speakers (Bluetooth, mostly)
+        that play behind the process."""
+        now = time.monotonic()
+        spoken = []
+        with self._lock:
+            for s, e, text, rate in self._history:
+                if s > end or (e if e is not None else now) + lag < start:
+                    continue
+                rate = rate or self._words_per_s
+                words = text.split()
+                first = max(0, math.floor((start - lag - slack - s) * rate))
+                last = max(0, math.ceil((end + slack - s) * rate))
+                if first < last:
+                    spoken.append(" ".join(words[first:last]))
+        return [t for t in spoken if t]
 
     def clear_queue(self) -> None:
         """Drop waiting utterances but let the current one finish."""

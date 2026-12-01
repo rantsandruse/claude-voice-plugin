@@ -17,10 +17,11 @@ from .config import Config, CONFIG_DIR, TTS_MODES, load_config, save_tts_mode, l
 from .hotkey import HotkeyListener, HotkeyEvent
 from .endpoint import EndpointDetector
 from .preview import LivePreview
+from .spells import SpellListener, heard, phrase_list, strip_trailing
 from .recorder import Recorder
 from .playback import PlaybackController
 from .ipc import IPCServer, SOCKET_PATH
-from .inject import frontmost_app, inject
+from .inject import frontmost_app, inject, press_escape
 from .stt.whisper_local import WhisperLocalProvider
 from .stt.deepgram import DeepgramProvider
 from .tts.say import SayProvider
@@ -90,6 +91,19 @@ def _is_repeat_command(text: str) -> bool:
     return " ".join(words) in _REPEAT_PHRASES
 
 
+# Apps where Escape stops Claude Code. Escape for "hush hush" only goes to
+# these, or to the app the last message was pasted into.
+_TERMINAL_APPS = {
+    "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
+    "dev.warp.Warp-Stable", "net.kovidgoyal.kitty", "io.alacritty",
+    "com.github.wez.wezterm", "com.microsoft.VSCode",
+}
+
+# STT providers that run on this Mac. The always-on listener only uses
+# these, so room audio is never sent anywhere.
+_LOCAL_STT = {"whisper_cpp", "whisper_local", "parakeet"}
+
+
 def _text_key(text: str) -> str:
     """Short deterministic fingerprint for TTS dedup. Truncated SHA-1 to keep
     memory bounded across long sessions — collision-safe within a single turn's
@@ -118,6 +132,7 @@ class DaemonCore:
         preview: LivePreview | None = None,
         make_endpoint: Callable[..., EndpointDetector] | None = None,
         frontmost_fn: Callable[[], str | None] | None = None,
+        escape_fn: Callable[[], None] | None = None,
     ):
         self._config = config
         self._recorder = recorder
@@ -174,6 +189,17 @@ class DaemonCore:
         # reopens if it's still in front, so speech can't land elsewhere.
         self._conversation_app: str | None = None
         self._frontmost = frontmost_fn
+        self._escape = escape_fn
+        # Between a prompt being submitted and its final reply: what "hush
+        # hush" stops with Escape. Cleared after one Escape, so a turn that
+        # ends without a spoken reply can't lead to a double Escape (which
+        # opens Claude Code's rewind menu).
+        self._claude_working = False
+        # App the last message was pasted into.
+        self._paste_app: str | None = None
+        # A thrown-away conversation message: listen again once the
+        # transcribe job is done.
+        self._reopen_after_job = False
         self._recording_started_at = 0.0
         self._busy = False
         self._lock = threading.Lock()
@@ -368,6 +394,31 @@ class DaemonCore:
                 )
                 self._on_state_change("idle")
                 return
+            spells = self._config.spells
+            if spells.discard and strip_trailing(text, spells.discard, spells.match) is not None:
+                print("[daemon] message thrown away (discard phrase)", file=sys.stderr)
+                self._play_tick("discard")
+                self._on_state_change("idle")
+                with self._lock:
+                    self._reopen_after_job = self._conversation
+                return
+            for phrase in phrase_list(spells.end):
+                stripped = strip_trailing(text, phrase, spells.match)
+                if stripped is not None:
+                    # Send whatever came before it; the mic stays closed after.
+                    self._end_conversation(f'you said "{phrase}"')
+                    text = stripped
+                    if not text:
+                        self._on_state_change("idle")
+                        return
+                    break
+            if spells.send:
+                stripped = strip_trailing(text, spells.send, spells.match)
+                if stripped is not None:
+                    text = stripped
+                    if not text:
+                        self._on_state_change("idle")
+                        return
             # Hands-free command intercept: "verbatim" or "summary" alone
             # switches how replies are spoken from now on; don't paste it.
             mode = _mode_command(text)
@@ -397,9 +448,10 @@ class DaemonCore:
                 print(f"[daemon] inject failed: {e}", file=sys.stderr)
                 self._on_state_change("error")
                 return
-            if self._conversation:
-                app = self._frontmost() if self._frontmost is not None else None
-                with self._lock:
+            app = self._frontmost() if self._frontmost is not None else None
+            with self._lock:
+                self._paste_app = app
+                if self._conversation:
                     self._awaiting_reply = True
                     self._conversation_app = app
             self._play_tick("stop")
@@ -407,6 +459,78 @@ class DaemonCore:
         finally:
             with self._lock:
                 self._busy = False
+                reopen = self._reopen_after_job
+                self._reopen_after_job = False
+            if reopen:
+                self._dispatch(self._reopen_mic, ())
+
+    def handle_preview_text(self, text: str) -> None:
+        """The live caption heard the send, discard or end phrase at the end
+        of a tapped message: end it now rather than waiting for the pause.
+        The final transcript then acts on it."""
+        spells = self._config.spells
+        if not any(
+            phrase and strip_trailing(text, phrase, spells.match) is not None
+            for phrase in [spells.send, spells.discard, *phrase_list(spells.end)]
+        ):
+            return
+        with self._lock:
+            if not self._handsfree:
+                return
+            self._handsfree = False
+        # We're on the preview's thread, which _finish_recording joins.
+        self._dispatch(self._end_by_phrase, ())
+
+    def _end_by_phrase(self) -> None:
+        self._stop_endpoint()
+        self._finish_recording()
+
+    def listening_paused(self) -> bool:
+        """True while your own message is being recorded or transcribed;
+        the always-on listener ignores audio then."""
+        with self._lock:
+            return self._recording or self._busy
+
+    def handle_spell(self, name: str, start: float | None = None, end: float | None = None) -> None:
+        """A phrase heard by the always-on listener ("wake", "stop" or "end")
+        in speech from *start* to *end* (time.monotonic(); default now)."""
+        spells = self._config.spells
+        phrases = phrase_list({"wake": spells.wake, "stop": spells.stop, "end": spells.end}[name])
+        if start is None or end is None:
+            start = end = time.monotonic()
+        # Claude's own voice through the speakers: something it was saying
+        # at that moment contains the phrase. Your spell after (or during
+        # some other reply) still counts.
+        if any(heard(text, p, spells.match)
+               for text in self._playback.spoken_between(start, end) for p in phrases):
+            print(f"[daemon] ignoring {name}: Claude said it", file=sys.stderr)
+            return
+        if name == "wake":
+            if self._make_endpoint is None or self.listening_paused():
+                return
+            # Same as a tap: cuts off speech and starts talking.
+            self.handle_hotkey(HotkeyEvent.PTT_DOWN)
+            self.handle_hotkey(HotkeyEvent.TAP_UP)
+            return
+        if name == "end":
+            # While Claude works or talks: no mic after the reply.
+            self._end_conversation("you said goodbye")
+            return
+        self._play_tick("spell_stop")
+        self._playback.clear_queue()
+        self._playback.interrupt()
+        with self._lock:
+            working = self._claude_working
+            self._claude_working = False
+            self._reopen_pending = False
+        if working and self._escape is not None and self._frontmost is not None:
+            front = self._frontmost()
+            if front is not None and (front == self._paste_app or front in _TERMINAL_APPS):
+                print("[daemon] stopping Claude (Escape)", file=sys.stderr)
+                self._escape()
+        self._on_state_change("idle")
+        if self._conversation:
+            self._dispatch(self._reopen_mic, ())
 
     def _speak_again(self, text: str | None, response_id: str) -> None:
         """Speak a stored reply for a voice command; nothing goes to Claude."""
@@ -436,6 +560,9 @@ class DaemonCore:
             # Conversation mode: mic reopened after a reply, and ended by
             # staying quiet or tapping before speaking.
             "listen": "Bottle",
+            # Spells: a message thrown away, and Claude stopped.
+            "discard": "Frog",
+            "spell_stop": "Hero",
             "conversation_end": "Blow",
         }.get(kind, "Tink")
         try:
@@ -466,6 +593,7 @@ class DaemonCore:
         during that turn be spoken again."""
         with self._lock:
             self._spoken_source_keys.clear()
+            self._claude_working = True
         self._playback.clear_queue()
         return {"ok": True}
 
@@ -474,6 +602,7 @@ class DaemonCore:
             # End-of-turn reply: if it answers a conversation message, the
             # mic reopens once speech finishes (handle_playback_idle).
             with self._lock:
+                self._claude_working = False
                 if self._awaiting_reply and self._conversation:
                     self._awaiting_reply = False
                     self._reopen_pending = True
@@ -631,6 +760,7 @@ class VoiceDaemon(rumps.App):
                 transcribe=stt.transcribe_preview,
                 show=overlay.show,
                 hide=overlay.hide,
+                on_text=lambda text: self._core.handle_preview_text(text),
             )
 
         # Handlers dict is mutated after DaemonCore exists (they close over self._core)
@@ -649,7 +779,28 @@ class VoiceDaemon(rumps.App):
             preview=preview,
             make_endpoint=make_endpoint,
             frontmost_fn=frontmost_app,
+            escape_fn=press_escape,
         )
+        self._spells = None
+        sp = config.spells
+        if sp.always_listen and (sp.wake or sp.stop or sp.end):
+            if config.stt.provider in _LOCAL_STT:
+                if hasattr(stt, "transcribe_hinted"):
+                    heard_any_time = phrase_list(sp.wake) + phrase_list(sp.stop) + phrase_list(sp.end)
+                    hint = ". ".join(p.capitalize() for p in heard_any_time) + "."
+                    transcribe = lambda audio: stt.transcribe_hinted(audio, hint)
+                else:
+                    transcribe = lambda audio: stt.transcribe_audio(audio, 16000)
+                self._spells = SpellListener(
+                    {"wake": sp.wake, "stop": sp.stop, "end": sp.end},
+                    transcribe=transcribe,
+                    is_paused=self._core.listening_paused,
+                    on_spell=self._core.handle_spell,
+                    threshold=sp.match,
+                )
+            else:
+                print(f"[daemon] spells.always_listen needs a local STT provider, "
+                      f"not {config.stt.provider}; off", file=sys.stderr)
         handlers["speak"] = self._core.handle_speak
         handlers["replay"] = self._core.handle_replay
         handlers["status"] = self._core.handle_status
@@ -687,6 +838,8 @@ class VoiceDaemon(rumps.App):
 
     def run(self) -> None:
         self._core.start()
+        if self._spells is not None:
+            self._spells.start()
         super().run()
 
 

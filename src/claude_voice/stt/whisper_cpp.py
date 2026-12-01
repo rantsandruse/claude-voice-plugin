@@ -77,12 +77,21 @@ class WhisperCppProvider:
         transcription then runs on the full clip as usual."""
         return self._run(audio, abort=should_abort)
 
-    def _run(self, audio: np.ndarray, abort: Callable[[], bool] | None) -> str:
+    def transcribe_hinted(self, audio: np.ndarray, hint: str) -> str:
+        """Transcribe with *hint* as Whisper's initial prompt, so unusual
+        words in it (spell phrases) come out spelled as written."""
+        return self._run(audio, abort=None, prompt=hint)
+
+    def _run(self, audio: np.ndarray, abort: Callable[[], bool] | None, prompt: str = "") -> str:
         speech = _speech_only(audio.astype(np.float32))
         if speech is None:
             return ""
         with self._lock:
             if abort is not None and abort():
                 return ""
-            segments = self._model_get().transcribe(speech, abort_callback=abort)
+            # Always pass it: pywhispercpp keeps parameters between calls, so
+            # a spell hint would otherwise bias every later transcription.
+            segments = self._model_get().transcribe(
+                speech, abort_callback=abort, initial_prompt=prompt
+            )
         return clean_transcript(" ".join(s.text.strip() for s in segments))

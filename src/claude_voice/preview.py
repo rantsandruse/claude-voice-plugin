@@ -20,6 +20,7 @@ class LivePreview:
         transcribe: Callable[[np.ndarray, Callable[[], bool]], str],
         show: Callable[[str], None],
         hide: Callable[[], None],
+        on_text: Callable[[str], None] | None = None,
         interval: float = 0.5,
         min_audio_s: float = 0.5,
         # Whisper's window is 30 s; past that, preview just the tail rather
@@ -30,6 +31,8 @@ class LivePreview:
         self._transcribe = transcribe
         self._show = show
         self._hide = hide
+        # Sees each preview transcript, e.g. to catch a spoken "send" phrase.
+        self._on_text = on_text
         self._interval = interval
         self._min_audio_s = min_audio_s
         self._max_audio_s = max_audio_s
@@ -71,3 +74,5 @@ class LivePreview:
                 return
             if text and not stop.is_set():
                 self._show(("…" + text) if truncated else text)
+                if self._on_text is not None:
+                    self._on_text(text)
