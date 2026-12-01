@@ -357,6 +357,7 @@ class DaemonCore:
             self._preview.stop()
         with self._lock:
             if self._busy:
+                print("[daemon] still transcribing the last message; this one is dropped", file=sys.stderr)
                 self._play_tick("busy")
                 return
         try:
@@ -367,6 +368,7 @@ class DaemonCore:
             self._play_tick("busy")
             return
         if audio_data is None:
+            print("[daemon] recording too short or empty; nothing to send", file=sys.stderr)
             self._on_state_change("idle")
             return
         with self._lock:
@@ -449,6 +451,7 @@ class DaemonCore:
                 self._on_state_change("error")
                 return
             app = self._frontmost() if self._frontmost is not None else None
+            print(f"[daemon] pasted {len(text)} chars into {app}", file=sys.stderr)
             with self._lock:
                 self._paste_app = app
                 if self._conversation:
@@ -861,6 +864,28 @@ def _purge_old_wavs(directory: Path = Path("/tmp/claude-voice"), older_than_hour
 _LOG_MAX_BYTES = 5 * 2**20
 
 
+class _TimestampedLines:
+    """Starts each line Python writes with the time of day. Output native
+    libraries write straight to the file descriptor stays as it is."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._line_start = True
+
+    def write(self, s: str) -> int:
+        out = []
+        for part in s.splitlines(keepends=True):
+            if self._line_start:
+                out.append(time.strftime("%H:%M:%S "))
+            out.append(part)
+            self._line_start = part.endswith("\n")
+        self._stream.write("".join(out))
+        return len(s)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
 def _redirect_output_to_log(path: Path) -> None:
     """Send stdout/stderr to *path* when there's no terminal to show them.
 
@@ -882,6 +907,7 @@ def _redirect_output_to_log(path: Path) -> None:
     os.close(fd)
     sys.stdout.reconfigure(line_buffering=True)
     sys.stderr.reconfigure(line_buffering=True)
+    sys.stderr = _TimestampedLines(sys.stderr)
     print(f"[daemon] --- started {time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} ---",
           file=sys.stderr)
 

@@ -97,3 +97,12 @@ def test_listener_ignores_audio_while_paused():
     lst._check()
     assert calls == [] and spells == []
     lst.stop()
+
+
+def test_listener_ignores_the_hint_echoed_back():
+    # Whisper repeating its prompt on unclear audio names several spells.
+    lst, stream, spells = _listener(lambda a: [(0.5, 1.5)], lambda a: "Open sesame. Hocus pocus.")
+    stream.feed(2.0)
+    lst._check()
+    assert spells == []
+    lst.stop()

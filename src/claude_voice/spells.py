@@ -187,12 +187,19 @@ class SpellListener:
         text = self._transcribe(audio)
         if not text:
             return
-        for name, phrases in self._phrases.items():
-            if any(heard(text, p, self._threshold) for p in phrases):
-                print(f"[spells] heard {name}: {text!r}", file=sys.stderr)
-                self._chunks.clear()
-                self._on_spell(name, *span)
-                return
+        names = [name for name, phrases in self._phrases.items()
+                 if any(heard(text, p, self._threshold) for p in phrases)]
+        if len(names) > 1:
+            # Nobody says "open sesame, shut up Claude" in one breath. On
+            # unclear audio Whisper sometimes just repeats its hint (the
+            # list of spells) back, so this is almost always that.
+            print(f"[spells] ignoring {'+'.join(names)}: looks like the hint echoed: {text!r}",
+                  file=sys.stderr)
+            return
+        if names:
+            print(f"[spells] heard {names[0]}: {text!r}", file=sys.stderr)
+            self._chunks.clear()
+            self._on_spell(names[0], *span)
 
 
 def _open_input_stream(callback):

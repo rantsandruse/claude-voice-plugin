@@ -904,3 +904,16 @@ def test_spell_during_an_unrelated_reply_counts():
     core.handle_spell("stop", 10.0, 11.0)
     playback.interrupt.assert_called_once()
 
+
+
+def test_log_lines_start_with_the_time():
+    import io
+    from claude_voice.daemon import _TimestampedLines
+    buf = io.StringIO()
+    out = _TimestampedLines(buf)
+    print("[daemon] one", file=out)
+    out.write("two\nthr")
+    out.write("ee\n")
+    lines = buf.getvalue().splitlines()
+    assert [l[9:] for l in lines] == ["[daemon] one", "two", "three"]
+    assert all(l[2] == ":" and l[5] == ":" for l in lines)
